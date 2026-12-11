@@ -2,7 +2,7 @@
 ### Backend for the Tillsamanas web client · native clients planned
 
 The **Tillsamanas Backend** provides a REST API and WebSocket real-time messaging gateway built with Node.js, TypeScript, Express, Prisma ORM, and Socket.IO. It currently powers:
-1. **Website** (`/website`): the responsive web landing and discovery portal.
+1. **Web app** (`Tillsamanas-frontend` repository): the responsive landing and discovery portal.
 2. **Native iOS and Android clients**: planned. No `iosApp/` or `androidApp/` source tree exists in this repository yet.
 
 ---
@@ -408,7 +408,7 @@ socket.on("user_typing", ({ userId, isTyping }) => {
 
 ## Client integration status
 
-There is no iOS or Android app source in this repository, and there is no `website/js/main.js`; the current web client is the Next.js app in `/website`. Native clients remain planned and should be built against the machine-checked contract in `docs/openapi.snapshot.json` / `GET /api/openapi.json` when scheduled. The archived static site is history, not a supported client.
+There is no iOS or Android app source in this repository; the current web client is the Next.js app in the separate `Tillsamanas-frontend` repository. Native clients remain planned and should be built against the machine-checked contract in `docs/openapi.snapshot.json` / `GET /api/openapi.json` when scheduled. The archived static site is history, not a supported client.
 
 ## ðŸ³ Docker Production Deployment
 
@@ -473,7 +473,7 @@ NODE_ENV=test RATE_LIMITS_DISABLED=1 PORT=4000 node dist/server.js
 ```bash
 npm run test:e2e           # against http://127.0.0.1:4000
 E2E_ORIGIN=http://host:4000 npm run test:e2e
-npm run test:safety        # the 33-check safety/access suite
+npm run test:safety        # the 40-check safety/access suite
 ```
 
 The two-replica gate brings up its own stack (two addressable API containers,
