@@ -8,8 +8,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = process.cwd();
+const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MODULES_DIR = path.join(ROOT, 'src', 'modules');
 const SERVICES_DIR = path.join(ROOT, 'src', 'services');
 const SNAPSHOT = path.join(ROOT, 'docs', 'module-inventory.json');
