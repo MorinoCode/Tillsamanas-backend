@@ -47,6 +47,7 @@ export function buildInventory() {
     .map((entry) => entry.name)
     .sort();
   return {
+    version: 1,
     modules: Object.fromEntries(Object.keys(modules).sort().map((name) => [name, modules[name]])),
     services,
   };
@@ -82,6 +83,16 @@ if (check) {
     expected = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8'));
   } catch {
     console.error(`[inventory] snapshot is missing or unreadable: ${path.relative(ROOT, SNAPSHOT)}`);
+    console.error('[inventory] run: node scripts/inventory.mjs');
+    process.exit(1);
+  }
+  if (
+    expected.version !== 1 ||
+    typeof expected.modules !== 'object' ||
+    expected.modules === null ||
+    !Array.isArray(expected.services)
+  ) {
+    console.error(`[inventory] snapshot has an unknown shape or version: ${path.relative(ROOT, SNAPSHOT)}`);
     console.error('[inventory] run: node scripts/inventory.mjs');
     process.exit(1);
   }
