@@ -74,7 +74,8 @@ Verify after a restore:
 1. The output ends with `RESULT=PASS` (no integrity or manifest error).
 2. `bash scripts/backup/check-restore-drill.sh` reports the newest drill as
    fresh; the timer runs it every five minutes. A missing or failed report
-   alerts `OPS_ALERT_WEBHOOK_URL`.
+   alerts `OPS_ALERT_WEBHOOK_URL`. On a checkout with no previous drill, a
+   non-zero exit means “no drill yet”, not a failed restore.
 3. Boot the API against the restored database and check liveness, readiness and
    one authenticated flow:
 

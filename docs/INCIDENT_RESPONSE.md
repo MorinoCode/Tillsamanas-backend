@@ -48,9 +48,11 @@ restoring a database over a live one. The IC records both approvals.
 ## First response
 
 The common sequence — declare and assign, freeze changes, preserve evidence,
-scope, contain, keep one UTC timeline — and the exact backup/restore commands
-are in [`RUNBOOK.md`](RUNBOOK.md#incident-response-sequence). Follow that
-sequence for every scenario below; do not duplicate it here.
+scope, contain, keep one UTC timeline — is in
+[`RUNBOOK.md`](RUNBOOK.md#incident-response-sequence). The exact
+[backup](RUNBOOK.md#backup) and [restore](RUNBOOK.md#restore) commands are in
+the same runbook. Follow that sequence for every scenario below; do not
+duplicate it here.
 
 ## Scenario 1 — Member account takeover
 
