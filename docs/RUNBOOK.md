@@ -15,8 +15,6 @@ AES-256-CBC/PBKDF2, writes SHA-256 and HMAC sidecars, archives uploads and prune
 old local archives.
 
 ```bash
-cd backend
-
 BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
 DATABASE_URL='postgresql://user:pass@host:5432/tillsamanas' \
 BACKUP_DIR=/srv/tillsamanas/backups \
@@ -57,8 +55,6 @@ database, verifies the artifacts before dropping the schema, and prints
 sessions and uploads all match the backup manifest.
 
 ```bash
-cd backend
-
 RESTORE_DATABASE_URL='postgresql://user:pass@host:5432/tillsamanas_restore_drill' \
 RESTORE_DRILL_CONFIRM=YES \
 BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
@@ -75,7 +71,20 @@ Verify after a restore:
 2. `bash scripts/backup/check-restore-drill.sh` reports the newest drill as
    fresh; the timer runs it every five minutes. A missing or failed report
    alerts `OPS_ALERT_WEBHOOK_URL`. On a checkout with no previous drill, a
-   non-zero exit means “no drill yet”, not a failed restore.
+   non-zero exit means “no drill yet”, not a failed restore. Tell the two cases
+   apart by inspecting the newest report file:
+
+```bash
+REPORT=$(ls -1t backups/restore-drill-*.txt 2>/dev/null | head -1)
+printf '%s\n' "${REPORT:-no drill report yet}"
+[ -n "$REPORT" ] && tail -5 "$REPORT"
+```
+
+   The check prints `No restore-drill report exists in <dir>.` when no drill has
+   run, and `Newest restore drill did not pass: <file>` when a report exists but
+   lacks `RESULT=PASS`. No report means no drill yet; a report without
+   `RESULT=PASS` is a failed restore and must be treated as one. Override
+   `RESTORE_REPORT_DIR` only when reports are stored outside `backups/`.
 3. Boot the API against the restored database and check liveness, readiness and
    one authenticated flow:
 
@@ -110,28 +119,15 @@ the fail-closed behavior.
 ## Retention
 
 `src/services/retention.ts` prunes operational rows under one advisory lock.
-The policy matrix, predicates and reasons not to prune are owned by
-[`DATA_RETENTION.md`](DATA_RETENTION.md). Defaults:
-
-| Data | Window |
-| --- | --- |
-| Revoked sessions | 30 days |
-| Used auth tokens | 7 days |
-| Read notifications | 90 days |
-| Unread notifications | 365 days |
-| Sent email | 90 days |
-| Failed email | 180 days |
-| Email complaints and bounces | 30 days |
-| Moderator auth events | 180 days |
-| Reports, evidence and moderation actions | hold, never pruned |
+The window matrix, predicates, owners and reasons not to prune live in
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix); that is the only place
+that enumerates the windows.
 
 Commands:
 
 ```bash
-cd backend
-
 npm run retention                  # dry-run, counts only
-npm run retention -- --apply       # apply the windows
+npm run retention -- --apply       # apply the configured windows
 RETENTION_DRY_RUN=1 npm run retention -- --apply   # force dry-run (legal hold)
 ```
 
@@ -171,7 +167,7 @@ Never run `docker compose down -v` against production.
    reversible; deleting rows or backups is not.
 6. **Keep one UTC timeline.** Every action gets a timestamp, actor and evidence
    link. Append corrections; do not rewrite history.
-7. **Recover and verify.** Restore with the restore step above, then run:
+7. **Recover and verify.** Restore with the [restore step](#restore), then run:
 
 ```bash
 bash scripts/ci/migrate-from-snapshot.sh
