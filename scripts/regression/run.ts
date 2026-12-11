@@ -148,7 +148,8 @@ async function main(): Promise<void> {
   }
 
   // These must be in place before app/config/db modules are imported.
-  process.env.NODE_ENV = process.env.NODE_ENV || 'development';
+  (process.env as Record<string, string | undefined>).NODE_ENV =
+    process.env.NODE_ENV || 'development';
   process.env.DATABASE_URL = databaseUrl;
   if (redisUrl) {
     process.env.REDIS_URL = redisUrl;

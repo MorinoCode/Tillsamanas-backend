@@ -1470,7 +1470,7 @@ export async function runSuite({ baseUrl, io, prisma }: SuiteOptions): Promise<s
     // for the mission's failure mode: deleting its delegation must not keep the
     // suite green.
     const appContextSource = readFileSync(
-      resolve(__dirname, '../../../website/context/AppContext.tsx'),
+      resolve(__dirname, '../../../frontend/context/AppContext.tsx'),
       'utf8'
     );
     for (const marker of [

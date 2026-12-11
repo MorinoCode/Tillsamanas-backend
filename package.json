@@ -29,6 +29,7 @@
     "contract:update": "node scripts/contract/snapshot.mjs",
     "contract:fixture": "node scripts/contract/snapshot.mjs --fixture-breaking",
     "test:typecheck": "tsc -p tsconfig.test.json",
+    "typecheck:regression": "tsc -p tsconfig.regression.json",
     "test:backup": "bash scripts/backup/test-drill-guards.sh && bash scripts/backup/test-restore-guards.sh && bash scripts/backup/test-offsite-failure.sh",
     "test:retention": "bash scripts/retention/run-tests.sh",
     "test:metrics": "bash scripts/metrics/run-tests.sh",

@@ -105,7 +105,7 @@ LEFTOVER="$(docker ps -aq --filter "name=^/${CONTAINER}$")"
 # the backend gate can run it with the same tsx already installed here. This is
 # what keeps client scrub drift from passing every automated check.
 log "running the browser Sentry scrub policy test"
-npx tsx ../website/scripts/test-sentry-scrub.ts
+npx tsx ../frontend/scripts/test-sentry-scrub.ts
 
 trap - EXIT
 
