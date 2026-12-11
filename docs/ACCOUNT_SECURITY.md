@@ -50,13 +50,16 @@ the idle value cannot exceed the absolute value. A capped session is rejected by
 both the access-token middleware and refresh rotation; a cookie-path refresh
 clears the cookie, so the browser signs out instead of retrying forever.
 
-## Known devices and the 365-day window
+## Known devices
 
 Registration seeds the registration device without an alert. A successful
 login creates a row for an unknown device and enqueues one
 `security_new_device` outbox row to the member's current email. A device row is
-treated as new again when its `lastSeenAt` is older than **365 days**; a scheduled maintenance sweep (every five minutes) also deletes those rows. The alert contains only the detection
-time and a bounded user-agent label, never the raw device id.
+treated as new again when its `lastSeenAt` is outside the retention window; a
+scheduled maintenance sweep (every five minutes) also deletes those rows. The
+window is owned by [`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix). The
+alert contains only the detection time and a bounded user-agent label, never
+the raw device id.
 
 ## Two-sided email change
 
@@ -92,9 +95,10 @@ detail about the other account is exposed.
 `SecurityEvent` is append-only: password change, device alert, one/two-sided
 confirmation, email changed/conflict, and session revocation. It stores the
 user, event, session id, bounded IP/user-agent and small metadata; never a
-password, token or email body. Events are pruned after **365 days** by the
-five-minute maintenance pass. `KnownDevice` has its own 365-day sweep and
-`EmailChangeRequest` has an expiry sweep.
+password, token or email body. Events are pruned by the five-minute
+maintenance pass. `KnownDevice` has its own sweep and `EmailChangeRequest` has
+an expiry sweep. Windows and predicates are owned by
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix).
 
 ## Abuse controls
 
@@ -122,11 +126,11 @@ with `RATE_LIMITS_DISABLED=0`, including:
 * old/new sides are independently single-use; one side leaves the email
   unchanged; both sides change it and revoke every session;
 * an owned target returns the generic 200 with no mail; expiry is rejected;
-* a device older than 365 days is pruned and its return alerts again;
+* a device outside the retention window is pruned and its return alerts again;
 * member/moderation route isolation: no-auth member is 401, member token on
   moderation is 401, and the moderator MFA/session flow still returns 200;
-* the security audit contains the expected events and its 365-day prune removes
-exactly the old row;
+* the security audit contains the expected events and its retention prune
+removes exactly the old row;
 * the email-change prune removes exactly the expired row and keeps a fresh one;
 * a stale device alerts on read even before the sweep, then the sweep removes
 exactly that row;
@@ -167,7 +171,9 @@ suite passed 128/128 + 3 limiter checks.
   browser must sign in again with the new address.
 * Mail delivery itself is still the Staging-day provider/DNS gate. This phase
   proves the durable outbox rows and links, not inbox placement.
-* Audit retention is 365 days; no external SIEM/log shipping is configured.
+* Audit retention follows
+  [`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix); no external
+  SIEM/log shipping is configured.
 * The confirm-vs-lifecycle race is exercised against a password change. The
   reset path is proven to remove the pending row sequentially; a second paused
   reset race is not separately exercised.

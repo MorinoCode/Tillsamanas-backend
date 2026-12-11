@@ -58,7 +58,8 @@ sessions and uploads all match the backup manifest.
 RESTORE_DATABASE_URL='postgresql://user:pass@host:5432/tillsamanas_restore_drill' \
 RESTORE_DRILL_CONFIRM=YES \
 BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
-bash scripts/backup/restore-drill.sh backups/tillsamanas-<stamp>.dump.enc
+BACKUP_DIR=/srv/tillsamanas/backups \
+bash scripts/backup/restore-drill.sh "$BACKUP_DIR/tillsamanas-<stamp>.dump.enc"
 ```
 
 - The target needs the `pg_trgm` extension; the drill installs it.
@@ -67,15 +68,18 @@ bash scripts/backup/restore-drill.sh backups/tillsamanas-<stamp>.dump.enc
 
 Verify after a restore:
 
-1. The output ends with `RESULT=PASS` (no integrity or manifest error).
+1. The report ends with `RESULT=PASS`, the script exits `0`, and the last stdout
+   line is `[drill] result: PASS; report: <path>` (no integrity or manifest
+   error).
 2. `bash scripts/backup/check-restore-drill.sh` reports the newest drill as
    fresh; the timer runs it every five minutes. A missing or failed report
    alerts `OPS_ALERT_WEBHOOK_URL`. On a checkout with no previous drill, a
-   non-zero exit means “no drill yet”, not a failed restore. Tell the two cases
+   non-zero exit means “no drill yet”, not a failed restore. Tell the cases
    apart by inspecting the newest report file:
 
 ```bash
-REPORT=$(ls -1t backups/restore-drill-*.txt 2>/dev/null | head -1)
+REPORT_DIR="${RESTORE_REPORT_DIR:-backups}"
+REPORT=$(ls -1t "$REPORT_DIR"/restore-drill-*.txt 2>/dev/null | head -1)
 printf '%s\n' "${REPORT:-no drill report yet}"
 [ -n "$REPORT" ] && tail -5 "$REPORT"
 ```
@@ -83,8 +87,13 @@ printf '%s\n' "${REPORT:-no drill report yet}"
    The check prints `No restore-drill report exists in <dir>.` when no drill has
    run, and `Newest restore drill did not pass: <file>` when a report exists but
    lacks `RESULT=PASS`. No report means no drill yet; a report without
-   `RESULT=PASS` is a failed restore and must be treated as one. Override
-   `RESTORE_REPORT_DIR` only when reports are stored outside `backups/`.
+   `RESULT=PASS` is a failed restore and must be treated as one. A fresh report
+   can still fail the check for backup freshness or completeness: read
+   `Newest backup is N minutes old (limit 15): <file>`,
+   `Newest backup is incomplete; missing: <files>` or
+   `No encrypted database backup exists in <dir>.` as a backup problem, not a
+   failed restore. Override `RESTORE_REPORT_DIR` only when reports are stored
+   outside `backups/`.
 3. Boot the API against the restored database and check liveness, readiness and
    one authenticated flow:
 
@@ -167,7 +176,9 @@ Never run `docker compose down -v` against production.
    reversible; deleting rows or backups is not.
 6. **Keep one UTC timeline.** Every action gets a timestamp, actor and evidence
    link. Append corrections; do not rewrite history.
-7. **Recover and verify.** Restore with the [restore step](#restore), then run:
+7. **Recover and verify.** Restore with the [restore step](#restore). For the
+   incident snapshot, use `BACKUP_DIR=/secure/incident-<id>` and pass
+   `$BACKUP_DIR/<archive>` to the restore script. Then run:
 
 ```bash
 bash scripts/ci/migrate-from-snapshot.sh

@@ -19,6 +19,9 @@ deleted here. Commands, dry-run rules and the operator procedure are in
 | Email complaints | `EmailComplaint` | 30 days | `createdAt < cutoff` | `pruneOldComplaints()` in `opsMonitor` |
 | Email bounces | `EmailBounce` | 30 days | `createdAt < cutoff` | `pruneOldBounces()` in `opsMonitor` |
 | Moderator auth events | `ModeratorAuthEvent` | 180 days | explicit `expiresAt`, fallback `createdAt` | `pruneModeratorAuthEvents()` |
+| Known devices | `KnownDevice` | 365 days | `lastSeenAt < now - KNOWN_DEVICE_TTL_MS` | `pruneKnownDevices()` in `devices.ts` |
+| Security events | `SecurityEvent` | 365 days | `createdAt < now - SECURITY_EVENT_RETENTION_MS` | `pruneSecurityEvents()` in `securityAudit.ts` |
+| Email change requests | `EmailChangeRequest` | 1 hour, then 24-hour grace | `expiresAt < now - EMAIL_CHANGE_GRACE_MS` | `pruneEmailChangeRequests()` in `emailChange.ts` |
 | Reports / evidence | `Report` | hold | never pruned here | safety owner (open decision) |
 | Moderation actions | `ModerationAction` | hold | never pruned here | safety owner (open decision) |
 | Suppression state | `EmailSuppression` | state | never pruned here | email operations |

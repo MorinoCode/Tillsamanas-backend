@@ -142,8 +142,9 @@ Three independent signals:
    rising-count + six-hour re-alert policy. Two percent is a common
    hard-bounce threshold; one bounce in a tiny sample does not page.
 
-Bounce and complaint events older than 30 days are pruned daily once they are
-outside the rate window. `/api/metrics` exposes
+Bounce and complaint events are pruned daily once they are outside the rate
+window; the window is owned by
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix). `/api/metrics` exposes
 `tillsamanas_email_bounces_24h`, `tillsamanas_email_bounce_rate`,
 `tillsamanas_email_complaints_24h`, `tillsamanas_email_sent_24h` and
 `tillsamanas_email_complaint_rate`.
@@ -243,7 +244,7 @@ the real API with `MAIL_TRANSPORT=file`, then tears both down. It proves:
   a real age; pending is quiet while missing, stale and `FAILED` trigger the
   alert policy;
 - complaints and bounces are typed, counted per event (provider retries
-  deduped), expose real 24h rates and prune at 30 days;
+  deduped), expose real 24h rates and prune on the retention schedule;
 - a genuinely failing provider call retries to 5 attempts, becomes `FAILED` and
   posts the ops alert.
 
