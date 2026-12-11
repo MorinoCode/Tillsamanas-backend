@@ -175,12 +175,10 @@ passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
 broken links or silently dropping alerts.
-GitHub Actions runs typecheck, lint, the backup freshness/integrity regressions, build,
-the regression suite and the HTTP/WebSocket e2e suite against real
-Postgres/Redis (`.github/workflows/ci.yml`). CodeQL, TruffleHog secret scanning
-and a fail-closed `npm audit` gate run in `.github/workflows/security.yml`; the
-the audit gate currently has no exceptions, and
-Dependabot opens grouped weekly updates.
+No GitHub Actions workflow or Dependabot configuration is committed in this
+repository. Run the gates locally: `npm run build`, `npm run lint`,
+`npm run test:unit`, `npm run test:regression` and `npm run test:e2e:security`
+(the last two need real Postgres/Redis).
 
 Frequent (15-minute) encrypted backups, the automated monthly restore drill,
 stale-backup/drill alerts and the sensitive-data integrity checks are documented

@@ -25,6 +25,8 @@
     "test:regression": "tsx scripts/regression/run.ts",
     "deploy:check": "node scripts/deploy/check-auth-deployment.mjs",
     "contract:check": "node scripts/contract/snapshot.mjs --check",
+    "inventory:build": "node scripts/inventory.mjs",
+    "inventory:check": "node scripts/inventory.mjs --check",
     "authorization:check": "node scripts/authorization/check-matrix.mjs",
     "contract:update": "node scripts/contract/snapshot.mjs",
     "contract:fixture": "node scripts/contract/snapshot.mjs --fixture-breaking",

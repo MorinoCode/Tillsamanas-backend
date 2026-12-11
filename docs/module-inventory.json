@@ -1,0 +1,162 @@
+{
+  "modules": {
+    "appeals": [
+      "GET /",
+      "POST /"
+    ],
+    "auth": [
+      "GET /capabilities",
+      "POST /accept-guidelines",
+      "POST /change-password",
+      "POST /confirm-email-change",
+      "POST /forgot-password",
+      "POST /login",
+      "POST /logout",
+      "POST /logout-all",
+      "POST /refresh",
+      "POST /register",
+      "POST /resend-verification",
+      "POST /reset-password",
+      "POST /verify-email"
+    ],
+    "chat": [
+      "GET /conversations",
+      "GET /conversations/:id/messages",
+      "POST /conversations/:id/messages"
+    ],
+    "email": [
+      "GET /preferences",
+      "GET /unsubscribe",
+      "POST /preferences",
+      "POST /unsubscribe"
+    ],
+    "events": [
+      "DELETE /:id",
+      "GET /",
+      "GET /:id",
+      "GET /:id/calendar.ics",
+      "PATCH /:id",
+      "POST /",
+      "POST /:id/attendees/:userId/approve",
+      "POST /:id/attendees/:userId/decline",
+      "POST /:id/rsvp"
+    ],
+    "invites": [
+      "GET /",
+      "PATCH /:id/accept",
+      "PATCH /:id/decline",
+      "POST /"
+    ],
+    "meta": [
+      "GET /cities",
+      "GET /guidelines"
+    ],
+    "moderation": [
+      "GET /actions",
+      "GET /appeals",
+      "GET /appeals/:id",
+      "GET /auth-events",
+      "GET /auth/sessions",
+      "GET /console",
+      "GET /console.css",
+      "GET /console.js",
+      "GET /host-reviews",
+      "GET /me",
+      "GET /reports",
+      "GET /reports/:id",
+      "GET /reports/:id/evidence",
+      "GET /stats",
+      "POST /appeals/:id/:decision(accept|reject)",
+      "POST /auth/login",
+      "POST /auth/logout",
+      "POST /auth/mfa",
+      "POST /auth/reauth",
+      "POST /auth/sessions/:id/revoke",
+      "POST /auth/sessions/revoke-others",
+      "POST /events/:id/hide",
+      "POST /events/:id/restore",
+      "POST /host-reviews/:id/:decision(approve|reject)",
+      "POST /messages/:id/hide",
+      "POST /messages/:id/restore",
+      "POST /reports/:id/dismiss",
+      "POST /reports/:id/read",
+      "POST /reports/:id/resolve",
+      "POST /users/:id/suspend",
+      "POST /users/:id/unsuspend"
+    ],
+    "notifications": [
+      "GET /",
+      "PATCH /:id/read",
+      "POST /read-all"
+    ],
+    "reports": [
+      "POST /"
+    ],
+    "users": [
+      "DELETE /:id/block",
+      "DELETE /me",
+      "DELETE /me/sessions/:id",
+      "GET /:id",
+      "GET /me",
+      "GET /me/blocks",
+      "GET /me/export",
+      "GET /me/sessions",
+      "GET /nearby",
+      "GET /random",
+      "POST /:id/block",
+      "POST /me/email-change",
+      "POST /me/host-review",
+      "POST /me/sessions/revoke-others",
+      "PUT /me"
+    ],
+    "webhooks": [
+      "POST /email"
+    ]
+  },
+  "services": [
+    "accountDeletion.ts",
+    "appealTokens.ts",
+    "authDeployment.ts",
+    "authMetrics.ts",
+    "authTokens.ts",
+    "devices.ts",
+    "emailCanary.ts",
+    "emailChange.ts",
+    "emailCopy.ts",
+    "emailOutbox.ts",
+    "emailPreferences.ts",
+    "emailTemplates.ts",
+    "emailTokens.ts",
+    "errorTracking.ts",
+    "eventLifecycle.ts",
+    "eventVisibility.ts",
+    "guidelines.ts",
+    "httpAlertPolicy.ts",
+    "ics.ts",
+    "inviteCopy.ts",
+    "lang.ts",
+    "mailer.ts",
+    "metricsReport.ts",
+    "moderation.ts",
+    "moderationAppeals.ts",
+    "moderationConsole.ts",
+    "moderationNotices.ts",
+    "moderationPages.ts",
+    "moderatorAlerts.ts",
+    "moderatorAudit.ts",
+    "moderatorCookie.ts",
+    "moderatorMfa.ts",
+    "moderatorMfaChallenges.ts",
+    "moderatorNetwork.ts",
+    "moderatorSessions.ts",
+    "notificationFrames.ts",
+    "notifications.ts",
+    "opsMonitor.ts",
+    "opsStatus.ts",
+    "refreshCookie.ts",
+    "reportSla.ts",
+    "retention.ts",
+    "securityAudit.ts",
+    "sessions.ts"
+  ]
+}
