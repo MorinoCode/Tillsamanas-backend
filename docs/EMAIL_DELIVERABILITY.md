@@ -19,7 +19,8 @@ never claim exactly-once in copy or operations.
 Account deletion removes queued mail, the suppression row **and** the complaint
 and bounce event histories for the member's **current** address. Histories for
 an address the member changed away from earlier are not reachable from the
-current `User.email`; they age out with the normal 30-day prune. An erasure
+current `User.email`; they age out under the retention policy in
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix). An erasure
 request that must cover an old address needs a support-assisted review.
 
 Retry budget: five attempts with exponential backoff, then `FAILED`,

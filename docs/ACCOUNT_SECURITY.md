@@ -84,7 +84,8 @@ confirmed and the account still has `oldEmail`; the unique `newEmail` constraint
 is the final race guard. A successful change sets `isVerified` for the new
 address, revokes **every** session (the confirmation link normally has no
 access token), deletes the request, and queues a notice to the old address. The
-link expires after 1 hour. Expired requests are pruned after a 24-hour grace.
+link expires after 1 hour. Expired requests are pruned under the policy in
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix).
 
 If the new address is taken between request and confirmation, the change fails
 with the generic "request a new link" message and the request is removed; no

@@ -50,16 +50,18 @@ journalctl -u tillsamanas-restore-drill.service
 ## Restore
 
 Never restore over `DATABASE_URL`. The drill restores into a disposable
-database, verifies the artifacts before dropping the schema, and prints
-`RESULT=PASS` only when the restored manifest, row counts, evidence shape,
-sessions and uploads all match the backup manifest.
+database, verifies the artifacts before dropping the schema, and writes
+`RESULT=PASS` to its report only when the restored manifest, row counts,
+evidence shape, sessions and uploads all match the backup manifest.
 
 ```bash
+export BACKUP_DIR=/srv/tillsamanas/backups   # same directory as the backup step
+ARCHIVE="$BACKUP_DIR/tillsamanas-<stamp>.dump.enc"
+
 RESTORE_DATABASE_URL='postgresql://user:pass@host:5432/tillsamanas_restore_drill' \
 RESTORE_DRILL_CONFIRM=YES \
 BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
-BACKUP_DIR=/srv/tillsamanas/backups \
-bash scripts/backup/restore-drill.sh "$BACKUP_DIR/tillsamanas-<stamp>.dump.enc"
+bash scripts/backup/restore-drill.sh "$ARCHIVE"
 ```
 
 - The target needs the `pg_trgm` extension; the drill installs it.
@@ -70,30 +72,44 @@ Verify after a restore:
 
 1. The report ends with `RESULT=PASS`, the script exits `0`, and the last stdout
    line is `[drill] result: PASS; report: <path>` (no integrity or manifest
-   error).
+   error). This final line is not `RESULT=PASS`; PASS is in the report file.
 2. `bash scripts/backup/check-restore-drill.sh` reports the newest drill as
-   fresh; the timer runs it every five minutes. A missing or failed report
-   alerts `OPS_ALERT_WEBHOOK_URL`. On a checkout with no previous drill, a
-   non-zero exit means “no drill yet”, not a failed restore. Tell the cases
-   apart by inspecting the newest report file:
+   fresh; the timer runs it every five minutes. The restore block exports
+   `BACKUP_DIR`, so the check uses the same backup directory; keep the same
+   shell. Three cases to tell apart: no report, a report without PASS, and a
+   PASS report with a stale or incomplete backup. Read every line after the common
+   `[ops][ALERT] Backup/restore freshness check FAILED` header; it prints one
+   line per failed condition to stderr:
+
+   - **No drill has run yet.** Exact line:
+     `No restore-drill report exists in <REPORT_DIR>.`
+     Inspect `$REPORT_DIR` (default `$PWD/backups`) and run
+     `ls -1t "$REPORT_DIR"/restore-drill-*.txt 2>/dev/null | head -1`.
+     No file means no drill yet; this is not a failed restore.
+   - **A report exists but it did not pass.** Exact line:
+     `Newest restore drill did not pass: <report-file>`
+     Inspect that report with `tail -5 <report-file>`; it has no
+     `RESULT=PASS` line. Treat this as a failed restore.
+   - **The report passed but the backup is stale, missing or incomplete.**
+     Exact lines: `Newest backup is N minutes old (limit 15): <backup-file>`,
+     `Newest backup is incomplete; missing: <files>` or
+     `No encrypted database backup exists in <BACKUP_DIR>.`
+     Inspect `$BACKUP_DIR` (the same directory used by the backup command)
+     and the `.sha256`, `.hmac`, `.manifest`, `.manifest.hmac` and uploads
+     sidecars next to the newest `tillsamanas-*.dump.enc`. This is a backup
+     problem, not a drill-report failure.
+
+   Tell a fresh checkout apart from a failed restore this way: no report file
+   means no drill yet; a report without `RESULT=PASS` means the restore failed;
+   a PASS report plus a stale or incomplete backup means a backup problem. The
+   command below honors `RESTORE_REPORT_DIR` exactly as the checker does:
 
 ```bash
-REPORT_DIR="${RESTORE_REPORT_DIR:-backups}"
+REPORT_DIR="${RESTORE_REPORT_DIR:-$PWD/backups}"
 REPORT=$(ls -1t "$REPORT_DIR"/restore-drill-*.txt 2>/dev/null | head -1)
 printf '%s\n' "${REPORT:-no drill report yet}"
 [ -n "$REPORT" ] && tail -5 "$REPORT"
 ```
-
-   The check prints `No restore-drill report exists in <dir>.` when no drill has
-   run, and `Newest restore drill did not pass: <file>` when a report exists but
-   lacks `RESULT=PASS`. No report means no drill yet; a report without
-   `RESULT=PASS` is a failed restore and must be treated as one. A fresh report
-   can still fail the check for backup freshness or completeness: read
-   `Newest backup is N minutes old (limit 15): <file>`,
-   `Newest backup is incomplete; missing: <files>` or
-   `No encrypted database backup exists in <dir>.` as a backup problem, not a
-   failed restore. Override `RESTORE_REPORT_DIR` only when reports are stored
-   outside `backups/`.
 3. Boot the API against the restored database and check liveness, readiness and
    one authenticated flow:
 
@@ -116,9 +132,18 @@ BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
 bash scripts/ci/migrate-from-snapshot.sh
 ```
 
-Run the monthly, automated path with `bash scripts/backup/run-monthly-drill.sh`
-(it needs `RESTORE_DATABASE_URL` and `BACKUP_ENCRYPTION_KEY_FILE`). The offline
-guards are `npm run test:dr` and `npm run test:backup`.
+Run the monthly, automated path with this environment (the `restore-drill`
+unit reads the same values from `/etc/tillsamanas/restore-drill.env`):
+
+```bash
+BACKUP_DIR=/srv/tillsamanas/backups \
+RESTORE_DATABASE_URL='postgresql://user:pass@host:5432/tillsamanas_restore_drill' \
+RESTORE_DRILL_CONFIRM=YES \
+BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
+bash scripts/backup/run-monthly-drill.sh
+```
+
+The offline guards are `npm run test:dr` and `npm run test:backup`.
 
 Backup-key rotation: new backups always use `BACKUP_ENCRYPTION_KEY_FILE`; the
 old key is decrypt-only via `BACKUP_ENCRYPTION_KEY_FILE_PREVIOUS` for 35 days,
@@ -176,9 +201,10 @@ Never run `docker compose down -v` against production.
    reversible; deleting rows or backups is not.
 6. **Keep one UTC timeline.** Every action gets a timestamp, actor and evidence
    link. Append corrections; do not rewrite history.
-7. **Recover and verify.** Restore with the [restore step](#restore). For the
-   incident snapshot, use `BACKUP_DIR=/secure/incident-<id>` and pass
-   `$BACKUP_DIR/<archive>` to the restore script. Then run:
+7. **Recover and verify.** Restore with the [restore step](#restore), which
+   names both the backup and restore commands. For the incident snapshot, set
+   `BACKUP_DIR=/secure/incident-<id>` and use
+   `ARCHIVE="$BACKUP_DIR/<archive>"` in that block. Then run:
 
 ```bash
 bash scripts/ci/migrate-from-snapshot.sh

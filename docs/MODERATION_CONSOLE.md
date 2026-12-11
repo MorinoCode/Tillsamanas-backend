@@ -142,8 +142,10 @@ as one-way keyed hashes and are removed when used. An existing moderator with
 moderator id when known, session id, IP, user agent, internal reason and
 optional metadata. Responses stay identical for unknown email, disabled account
 and bad password, so the audit does not become an account oracle. Rows carry an
-`expiresAt` from `MODERATOR_AUTH_EVENT_RETENTION_DAYS` (default 180) and are
-pruned by the ops monitor; `GET /moderation/auth-events` shows only live rows.
+`expiresAt` from `MODERATOR_AUTH_EVENT_RETENTION_DAYS` and are pruned by the
+ops monitor. The window is owned by
+[`DATA_RETENTION.md`](DATA_RETENTION.md#default-matrix); `GET
+/moderation/auth-events` shows only live rows.
 
 ### Sessions and re-authentication
 
