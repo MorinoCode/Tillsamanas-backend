@@ -35,7 +35,7 @@ services:
   # this image (not just restart) when WEB_API_ORIGIN changes.
   web:
     build:
-      context: ../website
+      context: ../frontend
       args:
         NEXT_PUBLIC_SITE_URL: ${WEB_SITE_URL:-http://localhost:3344}
         ALLOW_LOCALHOST_SITE_URL: ${WEB_ALLOW_LOCALHOST:-0}
