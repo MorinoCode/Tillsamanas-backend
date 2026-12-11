@@ -1,11 +1,12 @@
-# Incident Response Runbook
+# Incident scenario playbooks
 
-This runbook covers the five incidents that can expose member data or take the
+This file covers the five incidents that can expose member data or take the
 service down: member account takeover, moderator compromise, leaked application
 secrets, a leaked backup encryption key and a GDPR-reportable personal-data
-breach. It is the operational companion to `PRODUCTION_RESILIENCE.md` (backup,
-restore drills, RPO/RTO) and `MIGRATIONS.md` (schema changes during an
-incident).
+breach. The common response sequence and the backup/restore commands belong to
+[`RUNBOOK.md`](RUNBOOK.md); recovery targets and alerts belong to
+[`PRODUCTION_RESILIENCE.md`](PRODUCTION_RESILIENCE.md); schema changes during an
+incident belong to [`MIGRATIONS.md`](MIGRATIONS.md).
 
 It is deliberately command-oriented: during an incident nobody should have to
 rediscover which endpoint revokes a session. Replace `<...>` placeholders with
@@ -44,66 +45,12 @@ Two responders must approve any destructive action: revoking all member
 sessions, rotating a secret that invalidates live links, deleting data, or
 restoring a database over a live one. The IC records both approvals.
 
-## First 15 minutes (all scenarios)
+## First response
 
-1. **Declare and assign.** Open the incident record with the detection time in
-   UTC, the alert/report source, the IC and the severity. The 72-hour GDPR clock
-   starts at awareness, not at confirmation.
-2. **Freeze changes.** Stop deploys, image promotion and `prisma migrate
-   deploy`. Do not run a migration to "fix" an incident until the database has
-   been preserved.
-3. **Preserve evidence before changing state.** Read-only where possible:
-   - Copy the relevant container logs (API, nginx, Postgres) to the incident
-     evidence store.
-   - Export the sessions, auth tokens, moderator sessions and moderator auth
-     events for the affected accounts and window. These tables are the audit
-     trail; deleting a session removes the record of it.
-   - Take an encrypted snapshot to a **separate** directory, not the normal
-     backup rotation:
-     ```bash
-     BACKUP_DIR=/secure/incident-<id> \
-       BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
-       bash backend/scripts/backup/backup-db.sh
-     ```
-   - Never run `docker compose down -v` against production. It removes the
-     database volume and the evidence.
-4. **Scope the blast radius.** Which account/secret, which time window, which
-   data classes, how many people. Write down what you do **not** know yet.
-5. **Contain first, then eradicate.** Rotating a secret or revoking sessions is
-   reversible; deleting a row or a backup is not.
-6. **Keep a single timeline.** Every action gets a UTC timestamp, an actor and
-   a link to its evidence. Do not edit history; append corrections.
-
-Useful read-only queries (run as the database owner, never from the web
-process; values stay in the incident record, not chat):
-
-```sql
--- Sessions for one member: user agent, creation/last use, revocation.
--- Member IP addresses are not stored in Session; use proxy/access logs if
--- they are enabled. Moderator sessions and auth events do carry an IP.
-SELECT id, "userAgent", "createdAt", "lastUsedAt", "expiresAt", "revokedAt"
-FROM "Session" WHERE "userId" = '<user-id>' ORDER BY "createdAt";
-
--- Unused reset/verification tokens for one member.
-SELECT id, type, "createdAt", "expiresAt", "usedAt"
-FROM "AuthToken" WHERE "userId" = '<user-id>' ORDER BY "createdAt" DESC;
-
--- Moderator sessions and recent authentication events.
-SELECT id, ip, "userAgent", "createdAt", "lastSeenAt",
-       "idleExpiresAt", "absoluteExpiresAt", "revokedAt", "revokedReason"
-FROM "ModeratorSession" WHERE "moderatorId" = '<moderator-id>'
-ORDER BY "createdAt" DESC;
-
-SELECT event, email, ip, "userAgent", reason, metadata, "createdAt"
-FROM "ModeratorAuthEvent" WHERE "moderatorId" = '<moderator-id>'
-ORDER BY "createdAt" DESC LIMIT 200;
-
--- Every action taken by a moderator in the window.
-SELECT action, "targetType", "targetId", reason, metadata, "createdAt"
-FROM "ModerationAction" WHERE "moderatorId" = '<moderator-id>'
-  AND "createdAt" >= '<start>' AND "createdAt" < '<end>'
-ORDER BY "createdAt";
-```
+The common sequence — declare and assign, freeze changes, preserve evidence,
+scope, contain, keep one UTC timeline — and the exact backup/restore commands
+are in [`RUNBOOK.md`](RUNBOOK.md#incident-response-sequence). Follow that
+sequence for every scenario below; do not duplicate it here.
 
 ## Scenario 1 — Member account takeover
 
@@ -274,13 +221,10 @@ Scenario 3 as well.
    Keep the old key available **only** as `BACKUP_ENCRYPTION_KEY_FILE_PREVIOUS`
    for restores. If the old key is believed public, do not keep it longer than
    the time needed to make and verify one new backup.
-2. **Make a new backup immediately** under the new key:
-   ```bash
-   BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
-     bash backend/scripts/backup/backup-db.sh
-   ```
-   Confirm the new archive's HMAC sidecars were written and that a restore with
-   the new key passes (`npm run test:dr` with the new key, or the DR rehearsal).
+2. **Make a new backup immediately** under the new key with the backup command
+   in [`RUNBOOK.md`](RUNBOOK.md#backup). Confirm the new archive's HMAC sidecars
+   were written and that a restore with the new key passes (`npm run test:dr`
+   with the new key, or the DR rehearsal in the same runbook).
 3. **Revoke access to the backup store.** Rotate bucket credentials and any
    presigned-URL signer, restrict read access to the backup role, and inspect
    object-access logs for downloads. If the old key was also stored next to the
@@ -375,36 +319,10 @@ checklist, not legal advice.
 
 ## Verify recovery after any incident
 
-Run these before closing a SEV1/SEV2:
-
-```bash
-# The API and database agree, and a pending migration applies to restored data.
-bash backend/scripts/ci/migrate-from-snapshot.sh
-
-# Heartbeat, rotation and a full clean-environment rehearsal (fresh volume,
-# restore from the encrypted artifact, boot the recorded image, login/feed/chat).
-BACKUP_ENCRYPTION_KEY_FILE=/run/secrets/tillsamanas-backup-key \
-  bash backend/scripts/dr/rehearse-local.sh
-
-# If the incident touched the deployable artifact, run the recorded gates.
-bash backend/scripts/ci/run.sh verify
-```
-
-The rehearsal prints `RESULT=PASS`, the restore duration and the API image ID.
-It does not prove a real host loss; that drill belongs on a fresh VM in Staging.
-A green rehearsal with an old backup is not a recovery: check the backup
-timestamp and the RPO target in `PRODUCTION_RESILIENCE.md`.
-
-Close-out checklist:
-
-- [ ] Every revoked session/token is recorded and the count matches the scope.
-- [ ] The old secret/credential is proven rejected by an actual request.
-- [ ] A new encrypted backup exists and its restore passed.
-- [ ] `migrate status` is clean and drift is zero.
-- [ ] The member/moderator communication was sent or explicitly declined.
-- [ ] The DPO decision and the 72-hour record are filed.
-- [ ] The timeline and evidence links are complete; no secrets in them.
-- [ ] The postmortem has an owner, a date and tracked actions.
+Use the restore and recovery verification in
+[`RUNBOOK.md`](RUNBOOK.md#restore) and the close-out list in
+[`RUNBOOK.md`](RUNBOOK.md#incident-response-sequence). Do not copy those
+commands into this file.
 
 ## Tabletop exercise
 

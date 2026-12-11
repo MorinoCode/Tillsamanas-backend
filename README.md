@@ -182,7 +182,7 @@ repository. Run the gates locally: `npm run build`, `npm run lint`,
 
 Frequent (15-minute) encrypted backups, the automated monthly restore drill,
 stale-backup/drill alerts and the sensitive-data integrity checks are documented
-in `docs/PRODUCTION_RESILIENCE.md`. Correlation ids, the metrics/histogram
+in `docs/RUNBOOK.md` and `docs/PRODUCTION_RESILIENCE.md`. Correlation ids, the metrics/histogram
 contract, multi-replica scrape rules and browser error tracking are documented
 in `docs/OBSERVABILITY.md`. Sentry is the only telemetry enabled now; product
 analytics is deferred until the event model is defined.
@@ -421,7 +421,7 @@ This launches:
 
 PostgreSQL/Redis are internal-only by default. Override `POSTGRES_BIND_IP` or
 `REDIS_BIND_IP` only for a private, firewalled interface; never publish them
-publicly. See `docs/PRODUCTION_RESILIENCE.md` for the backup/drill schedule.
+publicly. See `docs/RUNBOOK.md` for the backup/drill procedure and `docs/PRODUCTION_RESILIENCE.md` for targets and alerts.
 
 
 
