@@ -1,0 +1,90 @@
+{
+  "generatedAt": "2026-12-04T23:22:19.174Z",
+  "note": "Applied migrations at the phase-3 baseline. A recorded checksum must never change; a new migration needs the destructive gate. Regenerate additively and only as a reviewed change.",
+  "migrations": [
+    {
+      "name": "20261130120000_init",
+      "sha256": "4246d774ecb9de8a362555e68fe70f06ff398a004168f3e171e27bfeef336ac2"
+    },
+    {
+      "name": "20261201090000_event_search_pair_uniqueness_message_idempotency",
+      "sha256": "f01621e8afc4d44ee5379dd9777bec3651fa2e3b274057307d1f3b09c73c64c0"
+    },
+    {
+      "name": "20261201120000_message_idempotency_sender_key",
+      "sha256": "c27fe60e0dc0c1c9e4d323ed5ccbaaac42c2211dcabe764d4650ac659ab2fc08"
+    },
+    {
+      "name": "20261201163836_event_is_demo",
+      "sha256": "90ce3fb4334d35fcebe13a85f9ec0f077ed380a3d512a5889f16181292cbcd38"
+    },
+    {
+      "name": "20261201200000_event_time_profile_sessions",
+      "sha256": "c8760ead8d92abcaab0717cd0445081b7057462d1cbef6ea38c8c254035a1365"
+    },
+    {
+      "name": "20261202090000_user_demo_flag",
+      "sha256": "92fc884de266a825e479e90ca5bbb95d1801841d4705cebace53d440a168819e"
+    },
+    {
+      "name": "20261202120000_event_lifecycle_safety_location_email",
+      "sha256": "d3daed3fc6243d3ce6162dff1c5b0fd5b91d64dbba7f7b9b56c9b17d88c8dfba"
+    },
+    {
+      "name": "20261203120000_event_city_truth",
+      "sha256": "d29e22dbac025879d5994e00bbc0bdb12025d13dad6ffe06f468a62a40347e21"
+    },
+    {
+      "name": "20261203180000_host_review_queue",
+      "sha256": "d8e6f50a07c48eed2a49a98f87e0467d6d201f3cfeab930a55d97640ad5ede3e"
+    },
+    {
+      "name": "20261204090000_restrict_destructive_user_cascades",
+      "sha256": "50f0d6462d162067aa1fac5c25848b6ee606678ba05ebd0890a709c576934029"
+    },
+    {
+      "name": "20261205090000_safety_ops_event_access_resilience",
+      "sha256": "c64bddd1c82583187957801332b623eaf0f33b756baf110a2ce25c37c38f7ca2"
+    },
+    {
+      "name": "20261206090000_cancelled_reason",
+      "sha256": "902480495e4130b7776239d7f2430f2c6fa39147baec8d2f82951826ea244820"
+    },
+    {
+      "name": "20261207090000_event_private_venue_history_message_is_system",
+      "sha256": "27e96f4daddc8defd29318497926fb6bf375ccb3f7fb2cb78905543010cf1cc2"
+    },
+    {
+      "name": "20261208120000_email_launch_gate_rfc8058",
+      "sha256": "65102a013f10b4de3d1b5a813a2125a246e270aed4a5b8710edec57130798bdb"
+    },
+    {
+      "name": "20261208130000_email_complaint_events",
+      "sha256": "87b09d693e3a15285a4742b0953b4f1ab80edb8f0dba18042cfd27e786248f42"
+    },
+    {
+      "name": "20261215090000_moderation_console_appeals",
+      "sha256": "2cbd0ac7d054656876c41248b4cd2a9b46b4d83bea95ea6d03708aa748a51abb"
+    },
+    {
+      "name": "20261215110000_appeal_decider_relation",
+      "sha256": "9e4d6056f32006c8e6d7f607afa9e26e871730141c8235c7dfa14f0379a1f366"
+    },
+    {
+      "name": "20261216000000_event_attendee_decision_reason",
+      "sha256": "7eda695c5fca98aa3937e25d2f0ae7e4e6d98fc3d609f609b702ec7474ed0cb2"
+    },
+    {
+      "name": "20261217090000_moderator_mfa_sessions_audit",
+      "sha256": "14863e5bb49919230ae39078829a6c58a43de6d75dfe02731b0bfe78cfb9bbf6"
+    },
+    {
+      "name": "20261217100000_moderator_mfa_challenges",
+      "sha256": "93924027f6ad27aa30923555aa8bfea9a3f59278b6b6e909fb78a531dbe82b10"
+    },
+    {
+      "name": "20261218090000_retention_indexes",
+      "sha256": "dc4581de5b4181740d76b4bbdd0be38305245f8b9535a4ace89e53cf08055c43"
+    }
+  ]
+}

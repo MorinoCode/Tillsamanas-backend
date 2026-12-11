@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Tillsamanas restore drill monthly
+Requires=tillsamanas-restore-drill.service
+
+[Timer]
+OnCalendar=*-*-01 03:30:00 Europe/Stockholm
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

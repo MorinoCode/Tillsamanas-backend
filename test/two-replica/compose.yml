@@ -1,0 +1,157 @@
+# Phase 2 gate: two real API replicas behind the sticky LB, plus Redis.
+#
+# This project is deliberately separate from `docker-compose.yml` (and from the
+# `tillsamanas-ci` stack) because the test needs to address each replica
+# directly: api-a on 4212, api-b on 4213, LB on 4210. Everything is bound to
+# 127.0.0.1 so nothing is exposed to the network.
+#
+# Production gates (JWT secret, mail provider, https public URLs, Sentry, ops
+# webhook, moderation, safety owner) come from the committed fake fixture
+# `backend/.env.ci`. The topology-specific values below override it.
+#
+# REDIS_URL is set by the runner and exported before `up`, so the negative run
+# can recreate both APIs with it empty (`${REDIS_URL-default}` keeps an explicit
+# empty value empty instead of falling back).
+
+x-database-url: &database-url "postgresql://tillsamanas_admin:${TWO_REPLICA_DB_PASSWORD:-two-replica-local-only}@postgres:5432/tillsamanas_two_replica?schema=public&connection_limit=10&pool_timeout=10"
+
+x-api-environment: &api-environment
+  PORT: "4000"
+  NODE_ENV: "production"
+  DATABASE_URL: *database-url
+  REDIS_URL: "${REDIS_URL-redis://redis:6379}"
+  # No flow in this gate reads email; keeping the worker off avoids retrying a
+  # fake provider endpoint for every registration.
+  EMAIL_WORKER: "off"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "max_connections=100"]
+    environment:
+      POSTGRES_USER: tillsamanas_admin
+      POSTGRES_PASSWORD: ${TWO_REPLICA_DB_PASSWORD:-two-replica-local-only}
+      POSTGRES_DB: tillsamanas_two_replica
+    ports:
+      # The host-side test reads and hides rows directly for the read-receipt
+      # and hidden-suppression assertions.
+      - "127.0.0.1:${TWO_REPLICA_PG_PORT:-4214}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tillsamanas_admin -d tillsamanas_two_replica"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: ../..
+      target: migrator
+    image: tillsamanas-two-replica-migrate:local
+    env_file:
+      - ../../.env.ci
+    environment:
+      NODE_ENV: "production"
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # One built artifact, two services: api-b reuses api-a's image tag instead of
+  # building its own, and the runner asserts both containers run the same image
+  # ID before any socket assertion.
+  api-a:
+    build:
+      context: ../..
+      target: runner
+    image: tillsamanas-two-replica-api:local
+    env_file:
+      - ../../.env.ci
+    environment:
+      <<: *api-environment
+      INSTANCE_NAME: "api-a"
+    ports:
+      - "127.0.0.1:${TWO_REPLICA_A_PORT:-4212}:4000"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:4000/api/ready"
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  api-b:
+    image: tillsamanas-two-replica-api:local
+    pull_policy: never
+    env_file:
+      - ../../.env.ci
+    environment:
+      <<: *api-environment
+      INSTANCE_NAME: "api-b"
+    ports:
+      - "127.0.0.1:${TWO_REPLICA_B_PORT:-4213}:4000"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:4000/api/ready"
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  lb:
+    image: nginx:1.27.3-alpine
+    ports:
+      - "127.0.0.1:${TWO_REPLICA_LB_PORT:-4210}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api-a
+      - api-b
+
+volumes:
+  pgdata:
+    driver: local
+  uploads:
+    driver: local

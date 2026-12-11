@@ -1,0 +1,14 @@
+[Unit]
+Description=Run the Tillsamanas encrypted backup every 15 minutes
+Requires=tillsamanas-backup-frequent.service
+
+[Timer]
+OnCalendar=*:0/15
+AccuracySec=1s
+# Do not add a randomized delay: the documented RPO is 15 minutes, and a delay
+# followed by an on-time run can create a 15m+ gap. Persistent makes up a run
+# missed while the host was down.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

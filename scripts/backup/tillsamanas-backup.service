@@ -1,0 +1,19 @@
+[Unit]
+Description=Tillsamanas encrypted PostgreSQL backup
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tillsamanas
+Group=tillsamanas
+EnvironmentFile=/etc/tillsamanas/backup.env
+Environment=BACKUP_CLASS=nightly
+Environment=BACKUP_RETENTION_DAYS=14
+Environment=BACKUP_REQUIRE_OFFSITE=1
+Environment=UPLOADS_REQUIRED=1
+ExecStart=/opt/tillsamanas/backend/scripts/backup/backup-db.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

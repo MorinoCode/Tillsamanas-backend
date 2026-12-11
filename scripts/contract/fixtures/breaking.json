@@ -1,0 +1,4 @@
+{
+  "description": "Synthetic old/new contract fixture: paths, methods, parameters, request bodies/content, required/property/items fields, types, formats, nullability, enums, composition branches, responses and response content are removed or changed; the checker must reject it without an allowlist.",
+  "required": ["email", "age"]
+}

@@ -1,0 +1,40 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# coverage and test output
+coverage/
+test-results/
+
+# local env and secrets — only the template is committed
+.env
+.env.*
+!.env.example
+
+# runtime data and artifacts
+backups/
+uploads/
+tmp/
+*.log
+
+# keys and dumps
+*.key
+*.pem
+*.enc
+*.dump
+*.sqlite
+*.db
+
+# OS
+.DS_Store
+Thumbs.db
+
+# e2e mail dumps
+.e2e-mail/
+*.eml
+
+# local PostgreSQL data
+.pgdata/

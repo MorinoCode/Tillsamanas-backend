@@ -1,0 +1,152 @@
+import { Response, NextFunction } from 'express';
+import { prisma } from '../../db/prisma';
+import { AuthenticatedRequest } from '../../middlewares/auth';
+import { invalidatePublicCache } from '../../middlewares/publicCache';
+import { emitNotificationFrame } from '../../services/notificationFrames';
+import { getSocketIO } from '../chat/chat.gateway';
+import { attendeeDecisionSchema, MAX_DECISION_REASON } from './events.schemas';
+
+async function decideAttendee(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+  approve: boolean
+) {
+  try {
+    const parsed = attendeeDecisionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: `Decision reason must be at most ${MAX_DECISION_REASON} characters`,
+      });
+    }
+    const reason = parsed.data.reason?.trim() || null;
+    const hostId = req.user!.id;
+    const { id, userId } = req.params;
+    const event = await prisma.event.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        hostId: true,
+        startsAt: true,
+        endsAt: true,
+        cancelledAt: true,
+        hiddenAt: true,
+        spotsLeft: true,
+      },
+    });
+    if (!event || event.hiddenAt) {
+      return res.status(404).json({ success: false, message: 'Event not found' });
+    }
+    if (event.hostId !== hostId) {
+      return res.status(403).json({ success: false, message: 'Only the host can decide attendance' });
+    }
+    if (event.cancelledAt) {
+      return res.status(409).json({ success: false, message: 'This event was cancelled' });
+    }
+    const ended = event.endsAt
+      ? event.endsAt.getTime() <= Date.now()
+      : event.startsAt.getTime() <= Date.now();
+    if (ended) {
+      return res.status(409).json({ success: false, message: 'This event has already ended' });
+    }
+
+    const attendee = await prisma.eventAttendee.findUnique({
+      where: { eventId_userId: { eventId: id, userId } },
+      include: { user: { select: { id: true, name: true } } },
+    });
+    if (!attendee) {
+      return res.status(404).json({ success: false, message: 'Attendance request not found' });
+    }
+    if (attendee.status !== 'PENDING') {
+      return res.status(409).json({ success: false, message: 'This request has already been decided' });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
+      const fresh = await tx.event.findUnique({
+        where: { id },
+        select: { title: true, hostId: true, cancelledAt: true, hiddenAt: true, spotsLeft: true },
+      });
+      if (!fresh || fresh.hostId !== hostId) return 'missing' as const;
+      if (fresh.hiddenAt) return 'hidden' as const;
+      if (fresh.cancelledAt) return 'cancelled' as const;
+      if (approve && fresh.spotsLeft != null) {
+        const approved = await tx.eventAttendee.count({
+          where: { eventId: id, status: 'APPROVED' },
+        });
+        if (approved >= fresh.spotsLeft) return 'full' as const;
+      }
+      const decided = await tx.eventAttendee.updateMany({
+        where: { eventId: id, userId, status: 'PENDING' },
+        data: {
+          status: approve ? 'APPROVED' : 'REJECTED',
+          decidedAt: new Date(),
+          decisionReason: reason,
+        },
+      });
+      if (decided.count === 0) return 'decided' as const;
+      const notice = await tx.notification.create({
+        data: {
+          userId: attendee.userId,
+          type: approve ? 'EVENT_RSVP_APPROVED' : 'EVENT_RSVP_REJECTED',
+          data: JSON.stringify({
+            eventId: event.id,
+            eventTitle: fresh.title,
+            approved: approve,
+            // Host-authored and delivered to this guest only. It is not part
+            // of the event card or any other member's view.
+            reason,
+          }),
+        },
+        select: { id: true, type: true, data: true, createdAt: true },
+      });
+      return { notice } as const;
+    });
+    if (result === 'full') {
+      return res.status(409).json({
+        success: false,
+        code: 'EVENT_FULL',
+        message: 'This event is full',
+      });
+    }
+    if (result === 'hidden') {
+      return res.status(404).json({ success: false, message: 'Event not found' });
+    }
+    if (result === 'cancelled') {
+      return res.status(409).json({ success: false, message: 'This event was cancelled' });
+    }
+    if (result === 'decided') {
+      return res.status(409).json({ success: false, message: 'This request has already been decided' });
+    }
+    if (result === 'missing') {
+      return res.status(403).json({ success: false, message: 'Only the host can decide attendance' });
+    }
+
+    emitNotificationFrame(getSocketIO(), attendee.userId, 'event_notification', result.notice);
+    getSocketIO()?.to(attendee.userId).emit('event_changed', {
+      eventId: event.id,
+      kind: approve ? 'EVENT_RSVP_APPROVED' : 'EVENT_RSVP_REJECTED',
+    });
+    await invalidatePublicCache();
+
+    return res.status(200).json({
+      success: true,
+      data: { userId, status: approve ? 'APPROVED' : 'REJECTED', reason },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Host decisions on pending attendance requests. */
+export const attendeeHandlers = {
+  async approveAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    return decideAttendee(req, res, next, true);
+  },
+
+  async declineAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    return decideAttendee(req, res, next, false);
+  },
+};

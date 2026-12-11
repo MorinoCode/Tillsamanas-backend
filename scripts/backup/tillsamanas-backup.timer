@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Tillsamanas encrypted backup nightly
+Requires=tillsamanas-backup.service
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Europe/Stockholm
+Persistent=true
+RandomizedDelaySec=15m
+
+[Install]
+WantedBy=timers.target

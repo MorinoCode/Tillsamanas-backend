@@ -1,0 +1,753 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum InviteType {
+  EVENT
+  PLAN
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
+enum ConversationContext {
+  EVENT
+  PLAN
+}
+
+enum AuthTokenType {
+  PASSWORD_RESET
+  EMAIL_VERIFY
+}
+
+enum ReportTargetType {
+  PROFILE
+  MESSAGE
+  EVENT
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  DISMISSED
+}
+
+enum NotificationType {
+  EVENT_UPDATED
+  EVENT_CANCELLED
+  INVITE_RECEIVED
+  INVITE_ACCEPTED
+  EVENT_RSVP_REQUESTED
+  EVENT_RSVP_APPROVED
+  EVENT_RSVP_REJECTED
+  // Reporter and host-review outcomes. The payload carries ids only; the
+  // moderator's note and any action on the reported member are never exposed.
+  REPORT_RESOLVED
+  REPORT_DISMISSED
+  HOST_REVIEW_APPROVED
+  HOST_REVIEW_REJECTED
+}
+
+enum EventJoinPolicy {
+  OPEN
+  APPROVAL
+  INVITE_ONLY
+}
+
+enum AttendeeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ModerationTargetType {
+  REPORT
+  HOST_REVIEW
+  USER
+  EVENT
+  MESSAGE
+  APPEAL
+}
+
+enum ModerationActionType {
+  REPORT_READ
+  // Viewing the immutable evidence snapshot is its own audited action; the
+  // queue list and the report detail never carry it.
+  EVIDENCE_VIEWED
+  REPORT_RESOLVED
+  REPORT_DISMISSED
+  HOST_REVIEW_APPROVED
+  HOST_REVIEW_REJECTED
+  EVENT_HIDDEN
+  EVENT_RESTORED
+  MESSAGE_HIDDEN
+  MESSAGE_RESTORED
+  USER_SUSPENDED
+  USER_UNSUSPENDED
+  APPEAL_ACCEPTED
+  APPEAL_REJECTED
+}
+
+// Erasure is a soft delete. The database-level RESTRICT guard is intentionally
+// scoped to the two relations that hold other members' content: hosted events
+// (Event.host) and shared conversations (ChatConversation participants). Other
+// cascades below are account-owned relationship rows and are reachable only by
+// a hard delete, which no product endpoint performs.
+model User {
+  id                   String    @id @default(uuid())
+  email                String?   @unique
+  phone                String?   @unique
+  password             String? // bcrypt hash
+  name                 String
+  // Null until the member states it. The API used to invent 27 for everyone.
+  age                  Int?
+  // Verification is earned (email confirmation / moderation), never assumed.
+  isVerified           Boolean   @default(false)
+  // Seeded sample members are excluded from discovery, so nobody mistakes a
+  // fixture for a real neighbour.
+  isDemo               Boolean   @default(false)
+  // Erasure is a soft delete: the row stays as an anonymous tombstone so
+  // events and shared conversations never lose the other participant's data.
+  deletedAt            DateTime?
+  // Manual hosting approval for the period before email delivery is proven.
+  canHostOverride      Boolean   @default(false)
+  // Moderation suspension. A suspended member can browse public pages as a
+  // guest, but cannot use an existing access token, sign in, chat, RSVP or host.
+  suspendedAt          DateTime?
+  suspendedUntil       DateTime?
+  suspensionReason     String?
+  suspendedBy          String?
+  guidelinesVersion    String?
+  guidelinesAcceptedAt DateTime?
+  // Notification preferences. Security mail (reset/verify) ignores these.
+  emailNotifications   Boolean   @default(true)
+  eventReminders       Boolean   @default(true)
+  // Stored so transactional mail can be written in the member's language.
+  locale               String    @default("fa")
+  avatarUrl            String
+  photos               String    @default("[]") // JSON Array string
+  // Empty until the member picks a city from the controlled list. Never a
+  // default city: a default coordinate made every new account "nearby" in
+  // Stockholm regardless of where they actually live.
+  city                 String    @default("")
+  latitude             Float?
+  longitude            Float?
+  languages            String    @default("FA,SV,EN")
+  bio                  String    @default("")
+  interests            String    @default("Coffee,Persian music,Poetry")
+  isHosting            Boolean   @default(false)
+  isPrivateMode        Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  hostedEvents        Event[]              @relation("HostedEvents")
+  eventRsvps          EventAttendee[]
+  sentInvites         Invite[]             @relation("SentInvites")
+  receivedInvites     Invite[]             @relation("ReceivedInvites")
+  messages            Message[]
+  conversations1      ChatConversation[]   @relation("User1Conversations")
+  conversations2      ChatConversation[]   @relation("User2Conversations")
+  sessions            Session[]
+  authTokens          AuthToken[]
+  knownDevices        KnownDevice[]
+  emailChangeRequests EmailChangeRequest[]
+  securityEvents      SecurityEvent[]
+  notifications       Notification[]
+  blocksMade          Block[]              @relation("Blocker")
+  blocksReceived      Block[]              @relation("Blocked")
+  reportsMade         Report[]             @relation("Reporter")
+  reportsAbout        Report[]             @relation("ReportedUser")
+  hostReviewRequests  HostReviewRequest[]
+  appeals             ModerationAppeal[]
+
+  // discovery queries: filter public users by city, sort by proximity
+  @@index([city, isPrivateMode])
+  @@index([isPrivateMode])
+  @@index([latitude, longitude])
+}
+
+model Event {
+  id                  String          @id @default(uuid())
+  title               String
+  persianTitle        String?
+  category            String          @default("CULTURE")
+  // The real instant. Display strings are derived per viewer locale by the UI;
+  // the feed sorts and filters on this column, never on a formatted string.
+  startsAt            DateTime
+  endsAt              DateTime?
+  // Required in the API and chosen from the controlled list. The column default
+  // is empty ("unknown") so a direct queued write can never invent Stockholm.
+  city                String          @default("")
+  venue               String
+  priceSEK            Int             @default(0)
+  isFree              Boolean         @default(true)
+  hostId              String
+  imageUrl            String
+  spotsLeft           Int?
+  description         String
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  // A cancellation is a state, not a deletion: attendees keep the record and
+  // the feed can show exactly what happened instead of silently dropping it.
+  cancelledAt         DateTime?
+  cancelledReason     String?
+  // Moderation can hide an event without deleting the row or its evidence.
+  hiddenAt            DateTime?
+  hiddenReason        String?
+  // Public/private location split. `venue` remains the public label for
+  // backwards compatibility; `privateVenue` is the exact meeting point and is
+  // only serialized for the host or an approved attendee.
+  publicArea          String          @default("")
+  privateVenue        String?
+  // A private venue that was replaced stays private. Public copy is checked
+  // and redacted against every value here, not only the current one.
+  privateVenueHistory String[]        @default([])
+  // Existing `description` is public. Private instructions are separate so a
+  // host does not have to put an address in public copy.
+  privateDetails      String?
+  joinPolicy          EventJoinPolicy @default(OPEN)
+  // Sample row written by `db:seed`. The API returns it and the UI labels it,
+  // so seeded content can never be mistaken for a real gathering.
+  isDemo              Boolean         @default(false)
+
+  // RESTRICT, not CASCADE: a hard user delete must fail rather than erase a
+  // host's events and other attendees' history. Account erasure is a soft
+  // delete; the tombstone host keeps past events readable.
+  host      User            @relation("HostedEvents", fields: [hostId], references: [id], onDelete: Restrict)
+  attendees EventAttendee[]
+  invites   Invite[]
+
+  // feeds filter by city/category and page by startsAt
+  @@index([city, category, startsAt])
+  @@index([hostId])
+  @@index([startsAt])
+  @@index([cancelledAt])
+  // server-side search: ILIKE '%q%' uses these GIN trigram indexes
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([persianTitle(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([venue(ops: raw("gin_trgm_ops"))], type: Gin)
+}
+
+model EventAttendee {
+  id             String         @id @default(uuid())
+  eventId        String
+  userId         String
+  joinedAt       DateTime       @default(now())
+  status         AttendeeStatus @default(APPROVED)
+  decidedAt      DateTime?
+  // Host-authored explanation for an approve/decline decision. Optional, but
+  // kept on the current row so the host can review it after the notification;
+  // this is not attendance history (removed when the guest cancels).
+  decisionReason String?
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  // "my events" / "going only" lookups by user
+  @@index([userId])
+}
+
+model Invite {
+  id           String       @id @default(uuid())
+  type         InviteType
+  senderId     String
+  recipientId  String
+  eventId      String?
+  planType     String?
+  planWhen     String?
+  planLocation String?
+  planNote     String?
+  status       InviteStatus @default(PENDING)
+  createdAt    DateTime     @default(now())
+
+  sender       User              @relation("SentInvites", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient    User              @relation("ReceivedInvites", fields: [recipientId], references: [id], onDelete: Cascade)
+  event        Event?            @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  conversation ChatConversation?
+
+  // inbox / sent lists
+  @@index([recipientId, status, createdAt])
+  @@index([senderId, createdAt])
+  @@index([eventId])
+}
+
+model ChatConversation {
+  id           String              @id @default(uuid())
+  user1Id      String
+  user2Id      String
+  // Canonical "lowId:highId" for the pair. Guarantees one conversation per
+  // pair no matter how many invites the two users exchange.
+  pairKey      String              @unique
+  inviteId     String              @unique
+  contextType  ConversationContext
+  contextTitle String
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  // RESTRICT: one participant leaving must never delete the other person's
+  // thread or messages. Erasure soft-deletes the account and keeps the thread.
+  user1    User      @relation("User1Conversations", fields: [user1Id], references: [id], onDelete: Restrict)
+  user2    User      @relation("User2Conversations", fields: [user2Id], references: [id], onDelete: Restrict)
+  invite   Invite    @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  // conversation list for either participant, newest activity first
+  @@index([user1Id, updatedAt])
+  @@index([user2Id, updatedAt])
+}
+
+model Message {
+  id              String    @id @default(uuid())
+  conversationId  String
+  senderId        String
+  text            String
+  isRead          Boolean   @default(false)
+  // Hidden messages remain in the database for moderation evidence but are
+  // absent from chat history, previews, unread counts and sockets.
+  hiddenAt        DateTime?
+  hiddenReason    String?
+  // Client-generated id: makes POST retries idempotent and lets every device
+  // dedupe the real-time echo of the same message.
+  clientMessageId String?
+  // Server-owned "EVENT_GREETING" marker. ClientMessageId alone is untrusted
+  // input, so a hide may only rewrite messages carrying this flag.
+  isSystem        Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+
+  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User             @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  // Idempotent sends per sender in a conversation (NULLs stay distinct in
+  // Postgres). Keying on the sender too means one user's reused id can never
+  // return another user's message.
+  @@unique([conversationId, senderId, clientMessageId])
+  // paginated history + unread counts
+  @@index([conversationId, createdAt])
+  @@index([senderId, createdAt])
+}
+
+model Session {
+  id         String    @id @default(uuid())
+  userId     String
+  // SHA-256 of the refresh token. The raw token exists only in the client.
+  tokenHash  String    @unique
+  // The generation encoded in the current refresh token. Any older generation
+  // is provably part of this session's rotation family, so reuse is detected
+  // even after many rotations. The token itself is deterministic and only its
+  // hash is stored.
+  tokenGeneration Int @default(0)
+  // Legacy random tokens (issued before the generation format) can only be
+  // recognised one rotation deep; grace makes a concurrent tab idempotent.
+  previousTokenHash String?
+  replayTokenUntil  DateTime?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime  @default(now())
+  // Refresh expiry can move forward on rotation. The absolute cap never moves,
+  // and the idle cap moves only while the member is active.
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([idleExpiresAt])
+  @@index([absoluteExpiresAt])
+  // Retention prunes revoked sessions across all users, not per user.
+  @@index([revokedAt])
+  // Replay lookup by the immediately previous token.
+  @@index([previousTokenHash])
+}
+
+model AuthToken {
+  id        String        @id @default(uuid())
+  userId    String
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  // Retention prunes used tokens across all users.
+  @@index([usedAt])
+}
+
+// A device the member has signed in from. Only a one-way hash is stored: the
+// raw user-agent or client device id never leaves the request. The composite
+// unique key is the "known" test, and the 365-day window treats an old row as
+// new again after it is pruned.
+model KnownDevice {
+  id         String   @id @default(uuid())
+  userId     String
+  deviceHash String
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceHash])
+  @@index([lastSeenAt])
+}
+
+// A two-sided email change: the old address and the new address each receive a
+// separate single-use token. The request row is deleted after the change, so
+// `newEmail @unique` is released and the same address can be requested again.
+model EmailChangeRequest {
+  id             String    @id @default(uuid())
+  userId         String
+  oldEmail       String
+  newEmail       String    @unique
+  oldTokenHash   String    @unique
+  newTokenHash   String    @unique
+  oldConfirmedAt DateTime?
+  newConfirmedAt DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// Append-only account-security audit. It records what changed and from which
+// session, never a password, token or full user-agent beyond the bounded copy.
+model SecurityEvent {
+  id        String   @id @default(uuid())
+  userId    String
+  event     String
+  sessionId String?
+  ip        String?
+  userAgent String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([event, createdAt])
+  @@index([createdAt])
+}
+
+model Block {
+  id        String   @id @default(uuid())
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+model Report {
+  id             String           @id @default(uuid())
+  reporterId     String
+  targetType     ReportTargetType
+  // Generic target id (profile/message/event). Kept as a string so a report
+  // remains readable as a moderation record even if the target is later
+  // removed.
+  targetId       String
+  targetUserId   String?
+  reason         String
+  details        String?
+  status         ReportStatus     @default(PENDING)
+  // Immutable snapshot of the reported target at report time. This survives
+  // deletion or anonymisation of the underlying message/event/profile.
+  evidence       Json?
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+  resolvedAt     DateTime?
+  resolvedBy     String?
+  resolutionNote String?
+
+  reporter   User  @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  targetUser User? @relation("ReportedUser", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([status, readAt, createdAt])
+  @@index([targetType, targetId])
+  @@index([reporterId])
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType
+  // JSON payload rendered by the client in the viewer's language.
+  data      String
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  // Global retention scans: unread by age and read by readAt.
+  @@index([createdAt])
+  @@index([readAt, createdAt])
+}
+
+model EmailOutbox {
+  id            String    @id @default(uuid())
+  to            String
+  subject       String
+  text          String
+  kind          String
+  // Optional owner, used to append a signed preference link to member mail.
+  userId        String?
+  // Language the member saw the page in, so the footer and the preference
+  // page match the email body instead of falling back to English.
+  locale        String?
+  // One row per logical message, so a retry or a second worker cannot send
+  // the same reminder twice.
+  dedupeKey     String    @unique
+  status        String    @default("PENDING") // PENDING | SENT | FAILED
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lastError     String?
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+
+  @@index([status, nextAttemptAt])
+  @@index([userId])
+  // The complaint-rate window counts SENT rows by sentAt.
+  @@index([sentAt])
+  // Retention prunes SENT/FAILED rows by age; keep that scan off a full table.
+  @@index([status, createdAt])
+}
+
+model EmailSuppression {
+  email     String   @id
+  // `bounce` or `complaint`. Kept separate from the free-text reason so the
+  // complaint rate is a real count, not a string match on provider copy.
+  type      String   @default("bounce")
+  reason    String
+  createdAt DateTime @default(now())
+}
+
+// Append-only complaint events. EmailSuppression holds the address state, but a
+// rate needs events: a second complaint from one address must count, while a
+// provider webhook retry (same providerEventId) must not.
+model EmailComplaint {
+  id              String   @id @default(uuid())
+  email           String
+  reason          String?
+  providerEventId String?  @unique
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// Append-only delivery-bounce events, not suppression state. `EmailSuppression`
+// remains one row per address; this table is what the 24h bounce rate counts.
+model EmailBounce {
+  id              String   @id @default(uuid())
+  email           String
+  reason          String?
+  providerEventId String?  @unique
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+enum HostReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// A durable queue for the "email verification OR manual review" hosting gate.
+// Approval is an operational action (`User.canHostOverride`); this model makes
+// the member's request possible before any admin panel exists.
+model HostReviewRequest {
+  id         String           @id @default(uuid())
+  userId     String
+  note       String?
+  status     HostReviewStatus @default(PENDING)
+  reviewedAt DateTime?
+  reviewedBy String?
+  createdAt  DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+}
+
+// Internal operators are deliberately separate from members. A member JWT is
+// never accepted by the moderation router, and moderator sessions do not grant
+// access to member endpoints.
+model Moderator {
+  id                 String    @id @default(uuid())
+  email              String    @unique
+  passwordHash       String
+  name               String
+  isActive           Boolean   @default(true)
+  // A password alone is not enough for the internal principal. Enrollment is
+  // performed by an operator CLI, never by a password-only login request.
+  mfaEnabled         Boolean   @default(false)
+  // AES-GCM ciphertext. The TOTP secret is recoverable for verification, so it
+  // must be encrypted at rest; recovery codes are one-way hashes.
+  totpSecretEnc      String?
+  recoveryCodeHashes String[]  @default([])
+  // The last accepted 30-second step prevents replay of a captured TOTP.
+  lastTotpStep       Int?
+  mfaEnrolledAt      DateTime?
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  actions        ModerationAction[]
+  authEvents     ModeratorAuthEvent[]
+  sessions       ModeratorSession[]
+  mfaChallenges  ModeratorMfaChallenge[]
+  decidedAppeals ModerationAppeal[]      @relation("DecidedAppeals")
+
+  @@index([isActive])
+}
+
+// A password check creates this short-lived challenge. It is single-use and
+// attempt-limited server-side, so a stale or replayed challenge token cannot
+// be used to create a second session.
+model ModeratorMfaChallenge {
+  id          String    @id @default(uuid())
+  moderatorId String
+  expiresAt   DateTime
+  attempts    Int       @default(0)
+  usedAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  moderator Moderator @relation(fields: [moderatorId], references: [id], onDelete: Cascade)
+
+  @@index([moderatorId, createdAt])
+  @@index([expiresAt])
+}
+
+// Server-side moderator sessions. The JWT carries this row's id; every request
+// checks revocation, idle expiry and the absolute expiry, so revoking a row
+// takes effect immediately rather than waiting for the JWT to expire.
+model ModeratorSession {
+  id                String    @id @default(uuid())
+  moderatorId       String
+  ip                String?
+  userAgent         String?
+  createdAt         DateTime  @default(now())
+  lastSeenAt        DateTime  @default(now())
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  // Destructive moderation actions require a fresh password + TOTP check.
+  reauthenticatedAt DateTime?
+  revokedAt         DateTime?
+  revokedReason     String?
+
+  moderator Moderator @relation(fields: [moderatorId], references: [id], onDelete: Cascade)
+
+  @@index([moderatorId, createdAt])
+  @@index([idleExpiresAt])
+  @@index([absoluteExpiresAt])
+}
+
+model ModerationAction {
+  id          String               @id @default(uuid())
+  moderatorId String
+  action      ModerationActionType
+  targetType  ModerationTargetType
+  targetId    String
+  reason      String?
+  metadata    Json?
+  createdAt   DateTime             @default(now())
+
+  moderator Moderator @relation(fields: [moderatorId], references: [id], onDelete: Restrict)
+
+  @@index([targetType, targetId, createdAt])
+  @@index([moderatorId, createdAt])
+  @@index([action, createdAt])
+}
+
+enum AppealStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+// A suspension can be contested from a signed link in the suspension email,
+// so the member does not need a working session while suspended. The review
+// queue lives next to reports in the thin console; every decision is audited
+// as a ModerationAction on the APPEAL target.
+model ModerationAppeal {
+  id               String       @id @default(uuid())
+  userId           String
+  // Snapshots taken when the appeal was filed, so a later edit to the user
+  // row cannot rewrite what the moderator actually reviewed.
+  suspensionReason String
+  suspendedUntil   DateTime?
+  message          String
+  status           AppealStatus @default(PENDING)
+  createdAt        DateTime     @default(now())
+  decidedAt        DateTime?
+  decidedBy        String?
+  decisionNote     String?
+
+  user               User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  decidedByModerator Moderator? @relation("DecidedAppeals", fields: [decidedBy], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@index([decidedBy])
+}
+
+enum ModeratorAuthEventType {
+  LOGIN_SUCCEEDED
+  LOGIN_FAILED
+  MFA_CHALLENGE_ISSUED
+  MFA_SUCCEEDED
+  MFA_FAILED
+  RECOVERY_CODE_USED
+  REAUTH_SUCCEEDED
+  REAUTH_FAILED
+  SESSION_REVOKED
+  NEW_IP
+}
+
+// Login audit for the separate moderator principal. It records the attempt
+// (including failures) independently of MFA, so the identity trail survives
+// factor enrollment and rotation.
+model ModeratorAuthEvent {
+  id          String                 @id @default(uuid())
+  moderatorId String?
+  email       String
+  event       ModeratorAuthEventType
+  sessionId   String?
+  ip          String?
+  userAgent   String?
+  reason      String?
+  metadata    Json?
+  // Auth evidence has a bounded retention window. Rows are pruned by this
+  // explicit expiry, not left to grow forever.
+  expiresAt   DateTime?
+  createdAt   DateTime               @default(now())
+
+  moderator Moderator? @relation(fields: [moderatorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([email, createdAt])
+  @@index([expiresAt])
+}

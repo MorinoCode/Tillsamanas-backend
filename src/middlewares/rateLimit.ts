@@ -1,0 +1,155 @@
+import type { RequestHandler } from 'express';
+import rateLimit from 'express-rate-limit';
+import { RedisStore } from 'rate-limit-redis';
+import { getRedisClient } from '../db/redis';
+import type { AuthenticatedRequest } from './auth';
+
+const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const ONE_MINUTE = 60 * 1000;
+const ONE_HOUR = 60 * 60 * 1000;
+
+function redisStore(prefix: string): RedisStore | undefined {
+  const client = getRedisClient();
+  if (!client) return undefined;
+
+  return new RedisStore({
+    prefix,
+    sendCommand: (...args: string[]) => client.sendCommand(args) as never
+  });
+}
+
+function build(kind: 'auth' | 'api' | 'message' | 'invite' | 'email' | 'appeal' | 'security'): RequestHandler {
+  // The E2E suites intentionally create many accounts and sessions from one
+  // loopback address. Only a process explicitly started in test mode can opt
+  // out; production never takes this branch.
+  if (process.env.NODE_ENV === 'test' && process.env.RATE_LIMITS_DISABLED === '1') {
+    return (_req, _res, next) => next();
+  }
+
+  const common = {
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Never fail a request because Redis had a hiccup.
+    passOnStoreError: true
+  } as const;
+
+  if (kind === 'auth') {
+    return rateLimit({
+      ...common,
+      windowMs: FIFTEEN_MINUTES,
+      limit: 20,
+      store: redisStore('rl:auth:'),
+      message: {
+        success: false,
+        message: 'Too many authentication attempts. Please try again later.'
+      }
+    });
+  }
+
+  // Password-reset and verification mail: expensive (provider quota) and the
+  // classic way to use a product as a mail bomb. Five per IP per 15 minutes.
+  if (kind === 'email') {
+    return rateLimit({
+      ...common,
+      windowMs: FIFTEEN_MINUTES,
+      limit: 5,
+      store: redisStore('rl:email:'),
+      message: {
+        success: false,
+        message: 'Too many email requests. Please try again later.'
+      }
+    });
+  }
+
+  // A leaked appeal link must not become a mail-bomb into the review queue.
+  // The database also limits one appeal per member per day.
+  if (kind === 'appeal') {
+    return rateLimit({
+      ...common,
+      windowMs: FIFTEEN_MINUTES,
+      limit: 5,
+      store: redisStore('rl:appeal:'),
+      message: { success: false, message: 'Too many appeal submissions. Please try again later.' }
+    });
+  }
+
+  if (kind === 'api') {
+    return rateLimit({
+      ...common,
+      windowMs: ONE_MINUTE,
+      // A shared NAT or the Next.js server rendering pages can legitimately
+      // produce many reads per minute. 1000/min still bounds abuse without
+      // turning ordinary browsing (or the browser test suite) into 429s.
+      limit: 1000,
+      store: redisStore('rl:api:'),
+      message: { success: false, message: 'Too many requests. Please slow down.' }
+    });
+  }
+
+  // Per-user limits: mounted after requireAuth, so req.user is available.
+  const keyGenerator = (req: Parameters<RequestHandler>[0]) =>
+    (req as AuthenticatedRequest).user?.id || req.ip || 'anonymous';
+
+  // Password/email changes are authenticated and expensive (bcrypt + mail).
+  if (kind === 'security') {
+    return rateLimit({
+      ...common,
+      windowMs: ONE_HOUR,
+      limit: 10,
+      keyGenerator,
+      store: redisStore('rl:security:'),
+      message: { success: false, message: 'Too many security changes. Please try again later.' }
+    });
+  }
+
+  if (kind === 'message') {
+    return rateLimit({
+      ...common,
+      windowMs: ONE_MINUTE,
+      limit: 30,
+      keyGenerator,
+      store: redisStore('rl:msg:'),
+      message: { success: false, message: 'You are sending messages too quickly.' }
+    });
+  }
+
+  return rateLimit({
+    ...common,
+    windowMs: ONE_HOUR,
+    limit: 40,
+    keyGenerator,
+    store: redisStore('rl:invite:'),
+    message: {
+      success: false,
+      code: 'INVITE_RATE_LIMITED',
+      message: 'Too many invitations sent. Please try again later.'
+    }
+  });
+}
+
+const limiters: Partial<Record<string, RequestHandler>> = {};
+const kinds = ['auth', 'api', 'message', 'invite', 'email', 'appeal', 'security'] as const;
+
+/**
+ * Builds every limiter once, after Redis is connected and before the server
+ * starts listening. Constructing a limiter inside a request handler trips
+ * express-rate-limit's ERR_ERL_CREATED_IN_REQUEST_HANDLER validation.
+ */
+export function initRateLimiters(): void {
+  for (const kind of kinds) {
+    if (!limiters[kind]) limiters[kind] = build(kind);
+  }
+}
+
+function get(kind: (typeof kinds)[number]): RequestHandler {
+  if (!limiters[kind]) initRateLimiters();
+  return limiters[kind]!;
+}
+
+export const authLimiter: RequestHandler = (req, res, next) => get('auth')(req, res, next);
+export const apiLimiter: RequestHandler = (req, res, next) => get('api')(req, res, next);
+export const messageLimiter: RequestHandler = (req, res, next) => get('message')(req, res, next);
+export const inviteLimiter: RequestHandler = (req, res, next) => get('invite')(req, res, next);
+export const emailLimiter: RequestHandler = (req, res, next) => get('email')(req, res, next);
+export const appealLimiter: RequestHandler = (req, res, next) => get('appeal')(req, res, next);
+export const securityLimiter: RequestHandler = (req, res, next) => get('security')(req, res, next);

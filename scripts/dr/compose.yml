@@ -1,0 +1,94 @@
+# Disposable disaster-recovery stack for scripts/dr/rehearse-local.sh.
+#
+# This is deliberately not the normal stack: one fresh PostgreSQL volume, one
+# restore job and one API container from the recorded build image. There is no
+# Redis, web, LB or host database mount, so a passing run proves the encrypted
+# artifact and the API image are enough to serve traffic — not that the
+# developer's database happened to be reachable.
+#
+# It is started with an explicit project name (`tillsamanas-dr`) and never
+# touches the normal `backend` compose project. The restore job uses the Debian
+# postgres image because it includes bash, openssl, pg_restore and psql;
+# postgres:16-alpine has no openssl.
+name: tillsamanas-dr
+
+services:
+  postgres:
+    image: ${DR_POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: "no"
+    environment:
+      POSTGRES_USER: ${DR_DB_USER:?DR_DB_USER is required}
+      POSTGRES_PASSWORD: ${DR_DB_PASSWORD:?DR_DB_PASSWORD is required}
+      POSTGRES_DB: ${DR_DB_NAME:?DR_DB_NAME is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DR_DB_USER} -d ${DR_DB_NAME}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+  # Verifies SHA-256 + keyed HMAC, decrypts, restores in sections (pre-data,
+  # extension, data, post-data), compares the restored manifest with the one
+  # written at backup time and extracts uploads. Writes RESTORE_RESULT=... and
+  # RESTORE_SECONDS=... to stdout for the rehearsal to assert on.
+  restore:
+    image: ${DR_RESTORE_IMAGE:-postgres:16}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${DR_DB_USER:?DR_DB_USER is required}
+      PGPASSWORD: ${DR_DB_PASSWORD:?DR_DB_PASSWORD is required}
+      PGDATABASE: ${DR_DB_NAME:?DR_DB_NAME is required}
+      BACKUP_FILE: /artifacts/${DR_BACKUP_NAME:?DR_BACKUP_NAME is required}
+      UPLOADS_BACKUP: /artifacts/${DR_UPLOADS_NAME:?DR_UPLOADS_NAME is required}
+      BACKUP_ENCRYPTION_KEY_FILE: /run/secrets/backup-key-current
+      BACKUP_ENCRYPTION_KEY_FILE_PREVIOUS: /run/secrets/backup-key-previous
+      UPLOADS_DIR: /drills/uploads
+    volumes:
+      - "${DR_ARTIFACT_DIR:?DR_ARTIFACT_DIR is required}:/artifacts:ro"
+      - "${DR_KEY_CURRENT:?DR_KEY_CURRENT is required}:/run/secrets/backup-key-current:ro"
+      - "${DR_KEY_PREVIOUS:?DR_KEY_PREVIOUS is required}:/run/secrets/backup-key-previous:ro"
+      - ./restore-artifact.sh:/usr/local/bin/restore-artifact.sh:ro
+      - ../backup/backup-crypto.sh:/opt/backup-crypto.sh:ro
+      - ../backup/manifest-query.sql:/opt/manifest-query.sql:ro
+      - uploads:/drills/uploads
+    entrypoint: ["bash", "/usr/local/bin/restore-artifact.sh"]
+
+  # The same image tag/ID recorded by `run.sh build`; never rebuilt here.
+  api:
+    image: ${DR_API_IMAGE:?DR_API_IMAGE is required}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      restore:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${DR_API_PORT:-4330}:4000"
+    # dr.env is generated from .env.ci plus the drill DATABASE_URL. The API
+    # boots with NODE_ENV=production, so the real production gates (https
+    # public URLs, moderator keys, safety owner, mail and Sentry) must be
+    # present; .env.ci is the fixed fake-value fixture for exactly that.
+    env_file:
+      - "${DR_ENV_FILE:?DR_ENV_FILE is required}"
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      # Redis is deliberately absent: one process, in-memory limits. An empty
+      # URL is how the server disables the Redis adapter.
+      REDIS_URL: ""
+      EMAIL_WORKER: "off"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pgdata:
+    driver: local
+  uploads:
+    driver: local

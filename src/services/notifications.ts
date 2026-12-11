@@ -1,0 +1,150 @@
+import type { NotificationType } from '@prisma/client';
+import { prisma } from '../db/prisma';
+import { getSocketIO } from '../modules/chat/chat.gateway';
+import { enqueueEmail } from './emailOutbox';
+import { eventCancelledEmail, eventUpdatedEmail, type EventChange } from './emailTemplates';
+import { isLanguage } from './lang';
+import { formatLocation } from '../utils/location';
+import { emitNotificationFrame } from './notificationFrames';
+import { eventEmailVenue } from './eventVisibility';
+
+interface EventNoticeInput {
+  id: string;
+  title: string;
+  startsAt: Date;
+  venue: string;
+  privateVenue?: string | null;
+  privateVenueHistory?: string[] | null;
+  city: string;
+  hostId: string;
+  updatedAt: Date;
+  cancelledReason?: string | null;
+}
+
+function formatWhen(instant: Date, locale: string): string {
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: 'full',
+    timeStyle: 'short',
+    timeZone: 'Europe/Stockholm',
+  }).format(instant);
+}
+
+/**
+ * One persistent notice per attendee, plus a live socket event. Email is
+ * queued separately so a provider outage can never block a cancellation; the
+ * outbox retries it.
+ */
+export async function notifyEventAttendees(
+  event: EventNoticeInput,
+  type: Extract<NotificationType, 'EVENT_UPDATED' | 'EVENT_CANCELLED'>,
+  changes: EventChange[] = [],
+  reason?: string | null
+): Promise<void> {
+  const io = getSocketIO();
+  const payload = {
+    eventId: event.id,
+    title: event.title,
+    changes,
+    cancelled: type === 'EVENT_CANCELLED',
+    ...(reason ? { reason } : {}),
+  };
+  const data = JSON.stringify(payload);
+  type Delivery = {
+    user: {
+      id: string;
+      email: string | null;
+      locale: string | null;
+      emailNotifications: boolean;
+      deletedAt: Date | null;
+    };
+    notice: { id: string; type: string; data: string; createdAt: Date };
+  };
+  const deliveries: Delivery[] = [];
+
+  // A hide takes the same lock. It either wins before this block (and no
+  // hidden-title notice is created) or waits until these rows exist and then
+  // scrubs them. Creating notifications after releasing the event lock left a
+  // window where hide had already scrubbed and this loop recreated the title.
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${event.id})::bigint)::text AS locked`;
+    const fresh = await tx.event.findUnique({
+      where: { id: event.id },
+      select: { hiddenAt: true },
+    });
+    if (!fresh || fresh.hiddenAt) return;
+
+    const attendees = await tx.eventAttendee.findMany({
+      where: { eventId: event.id, userId: { not: event.hostId }, status: 'APPROVED' },
+      select: {
+        user: {
+          select: {
+            id: true,
+            email: true,
+            locale: true,
+            emailNotifications: true,
+            deletedAt: true,
+          },
+        },
+      },
+    });
+    for (const { user } of attendees) {
+      if (user.deletedAt) continue;
+      const notification = await tx.notification.create({
+        data: { userId: user.id, type, data },
+        select: { id: true, type: true, data: true, createdAt: true },
+      });
+      deliveries.push({ user, notice: notification });
+    }
+  });
+
+  for (const { user, notice } of deliveries) {
+    // Emit after commit: an immediate client refetch must see the durable row.
+    emitNotificationFrame(io, user.id, 'event_notification', notice);
+    io?.to(user.id).emit('event_changed', { eventId: event.id, kind: type });
+
+    // Lifecycle notices follow the general email preference. `eventReminders`
+    // is only for the 24-hour reminder: opting out of reminders must not make
+    // a cancellation disappear.
+    if (!user.email || !user.emailNotifications) continue;
+
+    const lang = isLanguage(user.locale) ? user.locale : 'fa';
+    const when = formatWhen(event.startsAt, lang);
+    const template =
+      type === 'EVENT_CANCELLED'
+        ? eventCancelledEmail(lang, event.title, when, reason ?? event.cancelledReason)
+        : eventUpdatedEmail(
+            lang,
+            event.title,
+            changes,
+            when,
+            formatLocation(eventEmailVenue(event, true), event.city, lang)
+          );
+
+    try {
+      const dedupeKey = `${type.toLowerCase()}:${event.id}:${user.id}:${event.updatedAt.getTime()}`;
+      await enqueueEmail({
+        to: user.email,
+        subject: template.subject,
+        text: template.text,
+        kind: type === 'EVENT_CANCELLED' ? 'event_cancelled' : 'event_updated',
+        userId: user.id,
+        locale: lang,
+        dedupeKey,
+      });
+      // Close the gap where hide scrubbed before this queue call. If it won
+      // while the row was being queued, remove the not-yet-sent copy too.
+      const hiddenAfter = await prisma.event.count({
+        where: { id: event.id, hiddenAt: { not: null } },
+      });
+      if (hiddenAfter > 0) {
+        await prisma.emailOutbox.deleteMany({
+          where: { dedupeKey, status: { in: ['PENDING', 'SENDING', 'FAILED'] } },
+        });
+      }
+    } catch (mailError) {
+      // The in-app notification is already durable; a mail-queue outage must
+      // not suppress notices for the remaining attendees.
+      console.error('[notifications] could not queue event email:', (mailError as Error).message);
+    }
+  }
+}

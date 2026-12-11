@@ -1,0 +1,373 @@
+{
+  "label": "shared deployment boundary pass",
+  "history": [
+    {
+      "label": "events/users/chat controller pass",
+      "branches": {
+        "covered": 3041,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4200,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 660,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 710,
+      "files": 61
+    },
+    {
+      "label": "invites controller pass",
+      "branches": {
+        "covered": 3051,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4200,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 660,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 718,
+      "files": 61
+    },
+    {
+      "label": "moderation and opsMonitor pass",
+      "branches": {
+        "covered": 3073,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4202,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 660,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 726,
+      "files": 61
+    },
+    {
+      "label": "moderation service and chat gateway pass",
+      "branches": {
+        "covered": 3087,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4206,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 662,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 741,
+      "files": 61
+    },
+    {
+      "label": "moderation appeals email fallback pass",
+      "branches": {
+        "covered": 3136,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4214,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 662,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 783,
+      "files": 61
+    },
+    {
+      "label": "email preferences, report snapshot and seed guard pass",
+      "branches": {
+        "covered": 3143,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4214,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 662,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 787,
+      "files": 61
+    },
+    {
+      "label": "remaining branch arm closure pass",
+      "date": "2026-12-07",
+      "branches": {
+        "covered": 3148,
+        "total": 3158
+      },
+      "statements": {
+        "covered": 4214,
+        "total": 4218
+      },
+      "functions": {
+        "covered": 662,
+        "total": 662
+      },
+      "lines": {
+        "covered": 3909,
+        "total": 3909
+      },
+      "tests": 792,
+      "files": 61
+    },
+    {
+      "label": "100% coverage closure pass",
+      "date": "2026-12-07",
+      "branches": {
+        "covered": 3156,
+        "total": 3156
+      },
+      "statements": {
+        "covered": 4242,
+        "total": 4242
+      },
+      "functions": {
+        "covered": 674,
+        "total": 674
+      },
+      "lines": {
+        "covered": 3933,
+        "total": 3933
+      },
+      "tests": 794,
+      "files": 62
+    },
+    {
+      "label": "refresh cookie migration pass",
+      "date": "2026-12-07",
+      "branches": {
+        "covered": 3223,
+        "total": 3223
+      },
+      "statements": {
+        "covered": 4307,
+        "total": 4307
+      },
+      "functions": {
+        "covered": 679,
+        "total": 679
+      },
+      "lines": {
+        "covered": 3988,
+        "total": 3988
+      },
+      "tests": 805,
+      "files": 63
+    },
+    {
+      "label": "refresh rotation grace and reuse pass",
+      "date": "2026-12-08",
+      "branches": {
+        "covered": 3253,
+        "total": 3253
+      },
+      "statements": {
+        "covered": 4348,
+        "total": 4348
+      },
+      "functions": {
+        "covered": 687,
+        "total": 687
+      },
+      "lines": {
+        "covered": 4026,
+        "total": 4026
+      },
+      "tests": 814,
+      "files": 63
+    },
+    {
+      "label": "deterministic refresh token pass",
+      "date": "2026-12-08",
+      "branches": {
+        "covered": 3285,
+        "total": 3285
+      },
+      "statements": {
+        "covered": 4372,
+        "total": 4372
+      },
+      "functions": {
+        "covered": 691,
+        "total": 691
+      },
+      "lines": {
+        "covered": 4045,
+        "total": 4045
+      },
+      "tests": 825,
+      "files": 63
+    },
+    {
+      "label": "runtime auth deployment policy pass",
+      "date": "2026-12-08",
+      "branches": {
+        "covered": 3381,
+        "total": 3381
+      },
+      "statements": {
+        "covered": 4455,
+        "total": 4455
+      },
+      "functions": {
+        "covered": 700,
+        "total": 700
+      },
+      "lines": {
+        "covered": 4120,
+        "total": 4120
+      },
+      "tests": 841,
+      "files": 64
+    },
+    {
+      "label": "shared deployment boundary pass",
+      "date": "2026-12-08",
+      "branches": {
+        "covered": 3440,
+        "total": 3440
+      },
+      "statements": {
+        "covered": 4506,
+        "total": 4506
+      },
+      "functions": {
+        "covered": 711,
+        "total": 711
+      },
+      "lines": {
+        "covered": 4166,
+        "total": 4166
+      },
+      "tests": 846,
+      "files": 64
+    },
+    {
+      "label": "auth observability pass",
+      "date": "2026-12-10",
+      "branches": {
+        "covered": 3471,
+        "total": 3471
+      },
+      "statements": {
+        "covered": 4631,
+        "total": 4631
+      },
+      "functions": {
+        "covered": 725,
+        "total": 725
+      },
+      "lines": {
+        "covered": 4287,
+        "total": 4287
+      },
+      "tests": 866,
+      "files": 65
+    },
+    {
+      "label": "session management ui pass",
+      "date": "2026-12-10",
+      "branches": {
+        "covered": 3485,
+        "total": 3485
+      },
+      "statements": {
+        "covered": 4650,
+        "total": 4650
+      },
+      "functions": {
+        "covered": 726,
+        "total": 726
+      },
+      "lines": {
+        "covered": 4303,
+        "total": 4303
+      },
+      "tests": 870,
+      "files": 65
+    },
+    {
+      "label": "absolute idle session cap pass",
+      "date": "2026-12-10",
+      "branches": {
+        "covered": 3506,
+        "total": 3506
+      },
+      "statements": {
+        "covered": 4664,
+        "total": 4664
+      },
+      "functions": {
+        "covered": 727,
+        "total": 727
+      },
+      "lines": {
+        "covered": 4318,
+        "total": 4318
+      },
+      "tests": 875,
+      "files": 65
+    },
+    {
+      "label": "moderator console cookie pass",
+      "date": "2026-12-10",
+      "branches": {
+        "covered": 3552,
+        "total": 3552
+      },
+      "statements": {
+        "covered": 4717,
+        "total": 4717
+      },
+      "functions": {
+        "covered": 733,
+        "total": 733
+      },
+      "lines": {
+        "covered": 4363,
+        "total": 4363
+      },
+      "tests": 884,
+      "files": 65
+    }
+  ]
+}

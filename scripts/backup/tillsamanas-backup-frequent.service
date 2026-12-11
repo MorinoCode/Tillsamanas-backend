@@ -1,0 +1,21 @@
+[Unit]
+Description=Tillsamanas frequent encrypted PostgreSQL backup (15-minute RPO)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tillsamanas
+Group=tillsamanas
+EnvironmentFile=/etc/tillsamanas/backup.env
+# Keep two days of 15-minute snapshots locally; the nightly backup retains 14
+# days. Off-host object storage is still required for disaster recovery.
+Environment=BACKUP_RETENTION_DAYS=2
+Environment=BACKUP_CLASS=15m
+Environment=BACKUP_REQUIRE_OFFSITE=1
+Environment=UPLOADS_REQUIRED=1
+ExecStart=/opt/tillsamanas/backend/scripts/backup/backup-db.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

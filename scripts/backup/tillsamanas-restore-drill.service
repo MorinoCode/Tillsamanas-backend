@@ -1,0 +1,18 @@
+[Unit]
+Description=Tillsamanas monthly restore drill
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tillsamanas
+Group=tillsamanas
+# This file contains RESTORE_DATABASE_URL and the encryption key path. Keep it
+# root-readable only; the drill must never point at the production database.
+EnvironmentFile=/etc/tillsamanas/restore-drill.env
+Environment=OPS_ALERT_REQUIRED=1
+ExecStart=/opt/tillsamanas/backend/scripts/backup/run-monthly-drill.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

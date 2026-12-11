@@ -1,0 +1,247 @@
+# Tillsamanas backend stack.
+# Required in the env file: POSTGRES_PASSWORD, JWT_SECRET, CORS_ORIGIN.
+# See .env.example. Ports are overridable for running beside an existing DB.
+
+x-database-url: &database-url
+  postgresql://${POSTGRES_USER:-tillsamanas_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@postgres:5432/${POSTGRES_DB:-tillsamanas_db}?schema=public
+
+# Every app instance gets a small pool: 2 replicas x 15 < Postgres max_connections (100).
+x-backend-database-url: &backend-database-url
+  postgresql://${POSTGRES_USER:-tillsamanas_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@postgres:5432/${POSTGRES_DB:-tillsamanas_db}?schema=public&connection_limit=15&pool_timeout=10
+
+services:
+  # Release gate: the compose stack cannot start the API in cookie mode unless
+  # the web/API origins are same-site and credentialed CORS includes the web
+  # origin. Runs the same policy file the API's runtime capability serves.
+  auth-config-check:
+    image: node:22-alpine
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      AUTH_REFRESH_COOKIE: ${AUTH_REFRESH_COOKIE:-0}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      AUTH_DEPLOYMENT_POLICY_FILE: /authDeploymentPolicy.json
+    volumes:
+      - ./scripts/deploy/check-auth-deployment.mjs:/check-auth-deployment.mjs:ro
+      # The gate imports the same boundary module as the boot guard/capability;
+      # mount it at the path the script resolves relative to its source tree.
+      - ./src/services/authDeploymentBoundary.mjs:/src/services/authDeploymentBoundary.mjs:ro
+      - ./src/config/authDeploymentPolicy.json:/authDeploymentPolicy.json:ro
+    command: ["node", "/check-auth-deployment.mjs"]
+
+  # The Next.js web app. Build args inline the public API origin, so rebuild
+  # this image (not just restart) when WEB_API_ORIGIN changes.
+  web:
+    build:
+      context: ../website
+      args:
+        NEXT_PUBLIC_SITE_URL: ${WEB_SITE_URL:-http://localhost:3344}
+        ALLOW_LOCALHOST_SITE_URL: ${WEB_ALLOW_LOCALHOST:-0}
+        NEXT_PUBLIC_API_URL: ${WEB_API_URL:-http://localhost:4000/api/v1}
+        NEXT_PUBLIC_API_ORIGIN: ${WEB_API_ORIGIN:-http://localhost:4000}
+        # Cookie vs body refresh is resolved from the API at runtime
+        # (GET /api/v1/auth/capabilities); there is no paired web build flag.
+        NEXT_PUBLIC_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
+        NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${WEB_SENTRY_ENVIRONMENT:-}
+        NEXT_PUBLIC_SENTRY_RELEASE: ${WEB_SENTRY_RELEASE:-}
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3344}:3344"
+    environment:
+      # siteConfig reads this at runtime; the build arg alone is not enough for
+      # `next start`, which re-evaluates the production guard per request.
+      ALLOW_LOCALHOST_SITE_URL: ${WEB_ALLOW_LOCALHOST:-0}
+      NEXT_PUBLIC_SITE_URL: ${WEB_SITE_URL:-http://localhost:3344}
+      # next.config.mjs computes the CSP at server start; the same DSN that was
+      # baked into the bundle must be present here or the CSP blocks ingest.
+      NEXT_PUBLIC_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
+      # Server components must use the compose network, not the browser origin.
+      API_INTERNAL_URL: ${WEB_API_INTERNAL_URL:-http://lb/api/v1}
+    depends_on:
+      lb:
+        condition: service_started
+
+  # Applies pending Prisma migrations, then exits.
+  migrate:
+    build:
+      context: .
+      target: migrator
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Backend API + WebSocket server. Two replicas share the Redis adapter.
+  backend:
+    build:
+      context: .
+      target: runner
+    restart: unless-stopped
+    expose:
+      - "4000"
+    deploy:
+      replicas: 2
+    environment:
+      PORT: 4000
+      NODE_ENV: production
+      DATABASE_URL: *backend-database-url
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in backend/.env}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      SESSION_IDLE_DAYS: ${SESSION_IDLE_DAYS:-7}
+      SESSION_ABSOLUTE_DAYS: ${SESSION_ABSOLUTE_DAYS:-30}
+      AUTH_REFRESH_COOKIE: ${AUTH_REFRESH_COOKIE:-0}
+      REFRESH_ROTATION_GRACE_SECONDS: ${REFRESH_ROTATION_GRACE_SECONDS:-30}
+      CORS_ORIGIN: ${CORS_ORIGIN:?Set CORS_ORIGIN in backend/.env}
+      # Pass the public origins through even when empty. The API's production
+      # check then fails closed with a precise message; omitting PUBLIC_API_URL
+      # entirely (the old file did) silently substituted a localhost default.
+      # Both must be https in production: reset, invitation and calendar links
+      # have to point where people can actually open them.
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
+      MAIL_TRANSPORT: http
+      # Passed through explicitly. Config refuses to boot without a provider
+      # key, so report alerts and bounce suppression cannot be silently off.
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-generic}
+      MAIL_API_URL: ${MAIL_API_URL:-}
+      MAIL_API_KEY: ${MAIL_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-Tillsamanas <noreply@tillsamanas.se>}
+      MAIL_WEBHOOK_SECRET: ${MAIL_WEBHOOK_SECRET:-}
+      # Daily delivery canary: production refuses to boot without it. The max
+      # age is 26h so a late daily enqueue is not a false alarm.
+      MAIL_CANARY_TO: ${MAIL_CANARY_TO:-}
+      MAIL_CANARY_MAX_AGE_HOURS: ${MAIL_CANARY_MAX_AGE_HOURS:-26}
+      MAIL_CANARY_DISABLED: ${MAIL_CANARY_DISABLED:-0}
+      REPORT_NOTIFICATION_EMAIL: ${REPORT_NOTIFICATION_EMAIL:-}
+      EMAIL_WORKER: ${EMAIL_WORKER:-on}
+      # A FAILED outbox, a complaint-rate breach and a 5xx only reach a human
+      # through this webhook; METRICS_TOKEN is how the rate is scraped. Without
+      # the pass-through the compose stack could only write them to the log.
+      EMAIL_PREFERENCES_SECRET: ${EMAIL_PREFERENCES_SECRET:-}
+      EMAIL_COMPLAINT_RATE_ALERT: ${EMAIL_COMPLAINT_RATE_ALERT:-0.001}
+      EMAIL_BOUNCE_RATE_ALERT: ${EMAIL_BOUNCE_RATE_ALERT:-0.02}
+      OPS_ALERT_WEBHOOK_URL: ${OPS_ALERT_WEBHOOK_URL:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Error tracking is separate from product analytics. Empty is allowed for
+      # local development; production operations should provide a DSN.
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
+      # Production refuses to boot without a moderator secret and an operator
+      # network, so these must be passed through as well.
+      MODERATOR_JWT_SECRET: ${MODERATOR_JWT_SECRET:-}
+      MODERATOR_MFA_KEY: ${MODERATOR_MFA_KEY:-}
+      MODERATOR_JWT_EXPIRES_IN: ${MODERATOR_JWT_EXPIRES_IN:-30m}
+      MODERATOR_SESSION_IDLE_MINUTES: ${MODERATOR_SESSION_IDLE_MINUTES:-30}
+      MODERATOR_SESSION_ABSOLUTE_HOURS: ${MODERATOR_SESSION_ABSOLUTE_HOURS:-8}
+      MODERATOR_REAUTH_MINUTES: ${MODERATOR_REAUTH_MINUTES:-5}
+      MODERATOR_AUTH_EVENT_RETENTION_DAYS: ${MODERATOR_AUTH_EVENT_RETENTION_DAYS:-180}
+      MODERATION_IP_ALLOWLIST: ${MODERATION_IP_ALLOWLIST:-}
+      # The nginx container is the only component allowed to supply
+      # X-Forwarded-For. The backend itself is expose-only, not published.
+      # Pin nginx below and trust only that address. The backend is expose-only;
+      # a sibling container must not be able to spoof X-Forwarded-For.
+      MODERATION_TRUSTED_PROXY_IPS: ${MODERATION_TRUSTED_PROXY_IPS:-172.30.0.10/32}
+      # Console origin used by alert emails and the queue UI.
+      MODERATION_CONSOLE_URL: ${MODERATION_CONSOLE_URL:-}
+      # Appeal links are signed independently of member sessions.
+      APPEAL_SECRET: ${APPEAL_SECRET:-}
+      # Named safety ownership; owner and escalation address are required in
+      # production (the API refuses to boot without them).
+      SAFETY_SLA_OWNER: ${SAFETY_SLA_OWNER:-}
+      SAFETY_SLA_BACKUP: ${SAFETY_SLA_BACKUP:-}
+      SAFETY_ESCALATION_EMAIL: ${SAFETY_ESCALATION_EMAIL:-}
+      SAFETY_FIRST_RESPONSE_HOURS: ${SAFETY_FIRST_RESPONSE_HOURS:-24}
+      SAFETY_URGENT_RESPONSE_HOURS: ${SAFETY_URGENT_RESPONSE_HOURS:-4}
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+      auth-config-check:
+        condition: service_completed_successfully
+    volumes:
+      # CI sets UPLOADS_SOURCE=ci_uploads (a named volume); local development
+      # keeps the host bind by default.
+      - "${UPLOADS_SOURCE:-./uploads}:/app/uploads"
+
+  # Sticky reverse proxy: one public port in front of the replicas.
+  lb:
+    image: nginx:1.27.3-alpine
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.10
+    ports:
+      - "${BACKEND_PORT:-4000}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=100"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tillsamanas_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-tillsamanas_db}
+    ports:
+      # Local operations only by default. The API reaches Postgres over the
+      # compose network; publishing this port on 0.0.0.0 would let anyone
+      # bypass MFA, sessions and the moderation allowlist by connecting to the
+      # database. A production deployment may override POSTGRES_BIND_IP to a
+      # private interface/security-group address, never a public one.
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-tillsamanas_admin} -d ${POSTGRES_DB:-tillsamanas_db}"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Socket.IO adapter + shared rate-limit/cache state.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      # Redis has no authentication; it is loopback-only by default. Override
+      # REDIS_BIND_IP only for a private network with a firewall/ACL, never for
+      # a public interface.
+      - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local
+  ci_uploads:
+    driver: local
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

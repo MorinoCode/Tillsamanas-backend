@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": [
+    "scripts/**/*.ts",
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "../website/lib/api.ts",
+    "../website/lib/chatState.ts",
+    "../website/lib/socket.ts",
+    "../website/lib/types.ts"
+  ]
+}

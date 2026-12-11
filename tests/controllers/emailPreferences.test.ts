@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { app } from './support/context';
+import { prismaMock } from './support/prisma';
+import { user } from './support/fixtures';
+import { preferencesToken, unsubscribeToken } from './support/tokens';
+
+describe('email preferences', () => {
+
+  it('renders the HTML preference page from a valid token', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user());
+    const res = await request(app).get(`/api/v1/email/preferences?token=${preferencesToken()}`);
+    expect(res.status).toBe(200);
+    expect(res.type).toBe('text/html');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  it('returns JSON preferences on Accept and rejects an invalid token', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user());
+    const res = await request(app)
+      .get(`/api/v1/email/preferences?token=${preferencesToken()}`)
+      .set('Accept', 'application/json');
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ emailNotifications: true, eventReminders: true });
+
+    const invalid = await request(app).get('/api/v1/email/preferences?token=bad');
+    expect(invalid.status).toBe(404);
+  });
+
+  it('updates JSON preferences and clears the right queued mail', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: 'u1@example.test' }));
+    prismaMock.user.update.mockResolvedValue({});
+    const res = await request(app)
+      .post('/api/v1/email/preferences')
+      .send({ token: preferencesToken(), emailNotifications: false, eventReminders: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: true });
+    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalled();
+  });
+
+  it('updates HTML form preferences and handles reminders-only opt-out', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: 'u1@example.test' }));
+    prismaMock.user.update.mockResolvedValue({});
+    const res = await request(app)
+      .post('/api/v1/email/preferences')
+      .type('form')
+      .send({ token: preferencesToken(), emailNotifications: 'on', eventReminders: 'off' });
+    expect(res.status).toBe(200);
+    expect(res.type).toBe('text/html');
+    expect(prismaMock.user.update).toHaveBeenCalledWith({
+      where: { id: 'u1' },
+      data: { emailNotifications: true, eventReminders: false },
+    });
+  });
+
+  it('keeps queued mail when both preferences stay enabled', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: 'u1@example.test' }));
+    prismaMock.user.update.mockResolvedValue({});
+    const res = await request(app)
+      .post('/api/v1/email/preferences')
+      .send({ token: preferencesToken(), emailNotifications: true, eventReminders: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ emailNotifications: true, eventReminders: true });
+    expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('shows unsubscribe without changing state and detects already-unsubscribed', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(
+      user({ emailNotifications: false, eventReminders: false })
+    );
+    const res = await request(app).get(`/api/v1/email/unsubscribe?token=${unsubscribeToken()}`);
+    expect(res.status).toBe(200);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  it('offers the one-click form while the member is still subscribed', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user());
+    const res = await request(app).get(`/api/v1/email/unsubscribe?token=${unsubscribeToken()}`);
+
+    expect(res.status).toBe(200);
+    expect(res.type).toBe('text/html');
+    expect(res.text).toContain('<form method="post">');
+    expect(res.text).toContain('>Unsubscribe</button>');
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  it('unsubscribes via JSON and HTML, idempotently', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: 'u1@example.test' }));
+    prismaMock.user.update.mockResolvedValue({});
+    const json = await request(app)
+      .post('/api/v1/email/unsubscribe')
+      .set('Accept', 'application/json')
+      .send({ token: unsubscribeToken() });
+    expect(json.status).toBe(200);
+    expect(json.body.data).toEqual({ emailNotifications: false, eventReminders: false });
+
+    const html = await request(app)
+      .post('/api/v1/email/unsubscribe')
+      .type('form')
+      .send({ token: unsubscribeToken() });
+    expect(html.status).toBe(200);
+    expect(html.type).toBe('text/html');
+    expect(prismaMock.user.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('unsubscribes a member without an address without clearing mail', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: null }));
+    prismaMock.user.update.mockResolvedValue({});
+    const res = await request(app)
+      .post('/api/v1/email/unsubscribe')
+      .set('Accept', 'application/json')
+      .send({ token: unsubscribeToken() });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: false });
+    expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a prefs token on the unsubscribe endpoint', async () => {
+    const res = await request(app).get(`/api/v1/email/unsubscribe?token=${preferencesToken()}`);
+    expect(res.status).toBe(404);
+  });
+});

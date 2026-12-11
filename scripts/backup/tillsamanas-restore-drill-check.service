@@ -1,0 +1,16 @@
+[Unit]
+Description=Tillsamanas backup and restore-drill freshness check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tillsamanas
+Group=tillsamanas
+EnvironmentFile=-/etc/tillsamanas/backup.env
+EnvironmentFile=-/etc/tillsamanas/restore-drill.env
+Environment=OPS_ALERT_REQUIRED=1
+Environment=OFFSITE_REQUIRED=1
+ExecStart=/opt/tillsamanas/backend/scripts/backup/check-restore-drill.sh
+UMask=0077
+Nice=10
