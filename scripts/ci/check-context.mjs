@@ -20,8 +20,8 @@ const cases = [
     required: ['.env', '.env.*', '.pgdata', 'uploads', 'backups', '.e2e-mail', 'node_modules', 'dist'],
   },
   {
-    name: 'website',
-    file: path.join(root, 'website/.dockerignore'),
+    name: 'frontend',
+    file: path.join(root, 'frontend/.dockerignore'),
     required: ['.env', '.env.*', 'node_modules', '.next', 'test-results', 'playwright-report'],
   },
 ];

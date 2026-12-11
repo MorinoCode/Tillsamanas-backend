@@ -14,16 +14,16 @@ import {
   restoreConversation,
   rsvpOptimisticUpdate,
   snapshotConversation,
-} from '../../../website/lib/chatState';
-import { api, formatMessageTime } from '../../../website/lib/api';
+} from '../../../frontend/lib/chatState';
+import { api, formatMessageTime } from '../../../frontend/lib/api';
 import {
   ChatSession,
   wireChatSession,
   type ChatPageInfo,
   type ChatSessionApi,
-} from '../../../website/lib/chatSession';
-import type { ChatConversation, ChatMessage, InviteItem } from '../../../website/lib/types';
-import { socketService } from '../../../website/lib/socket';
+} from '../../../frontend/lib/chatSession';
+import type { ChatConversation, ChatMessage, InviteItem } from '../../../frontend/lib/types';
+import { socketService } from '../../../frontend/lib/socket';
 
 export interface SuiteOptions {
   /** http://127.0.0.1:<port>/api/v1 */
