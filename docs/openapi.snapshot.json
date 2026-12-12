@@ -57,6 +57,15 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -113,6 +122,15 @@
                 }
               },
               "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "content": {
+              "text/plain": {
                 "schema": {
                   "type": "string"
                 }
@@ -2434,6 +2452,55 @@
               }
             }
           },
+          "401": {},
+          "403": {}
+        },
+        "security": [
+          {
+            "moderatorBearer": []
+          }
+        ]
+      }
+    },
+    "/moderation/users": {
+      "get": {
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "400": {},
           "401": {},
           "403": {}
         },

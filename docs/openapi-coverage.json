@@ -67,6 +67,7 @@
     "POST /moderation/reports/{id}/read",
     "POST /moderation/reports/{id}/resolve",
     "GET /moderation/stats",
+    "GET /moderation/users",
     "POST /moderation/users/{id}/suspend",
     "POST /moderation/users/{id}/unsuspend",
     "GET /notifications",
@@ -157,6 +158,7 @@
     "POST /moderation/reports/{id}/read",
     "POST /moderation/reports/{id}/resolve",
     "GET /moderation/stats",
+    "GET /moderation/users",
     "POST /moderation/users/{id}/suspend",
     "POST /moderation/users/{id}/unsuspend",
     "GET /notifications",
@@ -189,8 +191,8 @@
   "documentedNotMounted": [],
   "mountedNotDocumented": [],
   "counts": {
-    "documented": 88,
-    "v1Routes": 88,
+    "documented": 89,
+    "v1Routes": 89,
     "appRoutes": 4,
     "documentedNotMounted": 0,
     "mountedNotDocumented": 0

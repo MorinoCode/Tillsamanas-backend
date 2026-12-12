@@ -67,6 +67,7 @@
       "GET /reports/:id",
       "GET /reports/:id/evidence",
       "GET /stats",
+      "GET /users",
       "POST /appeals/:id/:decision(accept|reject)",
       "POST /auth/login",
       "POST /auth/logout",
