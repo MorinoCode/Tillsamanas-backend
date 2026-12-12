@@ -1,0 +1,114 @@
+name: Nightly integration suites
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-integration
+  cancel-in-progress: false
+
+jobs:
+  security:
+    name: Security integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - name: Run security integration tests
+        run: npm run test:e2e:security
+
+  mail:
+    name: Mail integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - name: Run mail integration tests
+        run: npm run test:mail
+
+  dr:
+    name: Disaster-recovery integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tillsamanas_ci
+          POSTGRES_PASSWORD: ci-only-dr-db-password
+          POSTGRES_DB: tillsamanas_dr_source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tillsamanas_ci -d tillsamanas_dr_source"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://tillsamanas_ci:ci-only-dr-db-password@127.0.0.1:5432/tillsamanas_dr_source?schema=public
+      BACKUP_ENCRYPTION_KEY_FILE: ${{ runner.temp }}/backup.key
+      BACKUP_DIR: ${{ runner.temp }}/backups
+      DR_API_IMAGE: tillsamanas-nightly-api:ci
+      DR_API_PORT: '4330'
+      DR_REQUIRE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - name: Apply migrations to disposable source database
+        run: npx prisma migrate deploy
+      - name: Seed disposable source database
+        env:
+          SEED_DEMO_DATA: '1'
+          ALLOW_DESTRUCTIVE_SEED: '1'
+        run: npm run db:seed
+      - name: Build API image
+        run: docker build --target runner -t "$DR_API_IMAGE" .
+      - name: Generate encryption key
+        run: |
+          openssl rand -hex 32 > "$BACKUP_ENCRYPTION_KEY_FILE"
+          chmod 600 "$BACKUP_ENCRYPTION_KEY_FILE"
+      - name: Write encrypted backup and uploads archive
+        run: |
+          mkdir -p uploads "$BACKUP_DIR"
+          printf 'nightly disaster-recovery proof\n' > uploads/ci-dr-proof.txt
+          UPLOADS_DIR="$PWD/uploads" BACKUP_CLASS=nightly bash scripts/backup/backup-db.sh
+      - name: Run disaster-recovery integration tests
+        run: npm run test:dr
+      - name: Upload disaster-recovery summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-dr-summary
+          path: |
+            .ci/dr-rehearse-summary.txt
+            .ci/dr-restore.log
+            .ci/image-ids.txt
+          if-no-files-found: ignore
+          retention-days: 7
