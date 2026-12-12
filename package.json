@@ -36,6 +36,7 @@
     "test:retention": "bash scripts/retention/run-tests.sh",
     "test:metrics": "bash scripts/metrics/run-tests.sh",
     "lint": "eslint src scripts --max-warnings 0",
+    "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:coverage": "vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reporter=text-summary --reporter=default --reporter=json --outputFile.json=coverage/test-results.json",
     "coverage:arms": "node scripts/coverage-arms.mjs",
