@@ -64,8 +64,8 @@ jobs:
     env:
       NODE_ENV: test
       DATABASE_URL: postgresql://tillsamanas_ci:ci-only-dr-db-password@127.0.0.1:5432/tillsamanas_dr_source?schema=public
-      BACKUP_ENCRYPTION_KEY_FILE: ${{ runner.temp }}/backup.key
-      BACKUP_DIR: ${{ runner.temp }}/backups
+      BACKUP_ENCRYPTION_KEY_FILE: ${{ github.workspace }}/.ci-nightly/backup.key
+      BACKUP_DIR: ${{ github.workspace }}/.ci-nightly/backups
       DR_API_IMAGE: tillsamanas-nightly-api:ci
       DR_API_PORT: '4330'
       DR_REQUIRE: '1'
@@ -92,6 +92,7 @@ jobs:
         run: docker build --target runner -t "$DR_API_IMAGE" .
       - name: Generate encryption key
         run: |
+          mkdir -p "$(dirname "$BACKUP_ENCRYPTION_KEY_FILE")"
           openssl rand -hex 32 > "$BACKUP_ENCRYPTION_KEY_FILE"
           chmod 600 "$BACKUP_ENCRYPTION_KEY_FILE"
       - name: Write encrypted backup and uploads archive
