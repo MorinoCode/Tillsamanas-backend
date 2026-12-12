@@ -10,6 +10,15 @@ Run it from the repository root or from `backend/`; the script finds its own
 path. Docker Desktop or Docker Engine must be running. The first run builds the
 backend, migration and web images, so it can take several minutes.
 
+Prerequisites on a clean checkout:
+
+- a sibling `frontend/` checkout next to `backend/`;
+- `cd backend && npm ci`, because the config gate imports `tsx` from
+  `backend/node_modules`;
+- free ports `4100` (nginx), `3444` (web healthcheck), `55434` (Postgres),
+  `56381` (Redis) and `4217` (migration gate);
+- Docker with at least 2 GB free disk space.
+
 ## What it starts
 
 - Postgres and Redis, with healthchecks.
@@ -18,8 +27,10 @@ backend, migration and web images, so it can take several minutes.
 - Two backend replicas from the same runner image.
 - The Next.js web build.
 - nginx on `http://127.0.0.1:4100`, serving the web at `/` and the API at
-  `/api/`, with Socket.IO kept sticky. API requests round-robin across both
-  replicas, so `/api/health` exposes more than one `instance` value.
+  `/api/`, with Socket.IO kept sticky. The web bundle uses the same
+  `127.0.0.1:4100` origin. API requests round-robin across both replicas, so
+  `/api/health` exposes more than one `instance` value.
+- The auth deployment release gate runs before the replicas start.
 - nginx, backend, web, Postgres and Redis report healthy.
 
 The script then seeds disposable demo rows (with `SEED_DEMO_DATA=1`) and runs

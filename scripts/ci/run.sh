@@ -574,6 +574,9 @@ cmd_smoke() {
     seed_db
   fi
 
+  log "running the auth deployment release gate"
+  compose run --rm auth-config-check
+
   log "starting backend (2 replicas), web and lb"
   compose up -d --no-deps backend lb web
   assert_backend_replicas

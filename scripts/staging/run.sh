@@ -19,6 +19,7 @@ BACKEND_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ROOT_DIR="$(cd "$BACKEND_DIR/.." && pwd)"
 CI_DIR="$ROOT_DIR/.ci"
 ENV_FILE="$CI_DIR/staging.env"
+STAGING_ORIGIN="${STAGING_ORIGIN:-http://127.0.0.1:4100}"
 
 mkdir -p "$CI_DIR"
 # The staging network cannot reuse the developer stack's 172.30.0.0/24.
@@ -27,9 +28,9 @@ mkdir -p "$CI_DIR"
 sed \
   -e 's|^MODERATION_TRUSTED_PROXY_IPS=.*|MODERATION_TRUSTED_PROXY_IPS=172.31.0.10/32|' \
   -e 's|^MODERATION_IP_ALLOWLIST=.*|MODERATION_IP_ALLOWLIST=127.0.0.1/32,::1/128,172.31.0.0/24|' \
-  -e 's|^WEB_SITE_URL=.*|WEB_SITE_URL=http://localhost:4100|' \
-  -e 's|^WEB_API_URL=.*|WEB_API_URL=http://localhost:4100/api/v1|' \
-  -e 's|^WEB_API_ORIGIN=.*|WEB_API_ORIGIN=http://localhost:4100|' \
+  -e "s|^WEB_SITE_URL=.*|WEB_SITE_URL=$STAGING_ORIGIN|" \
+  -e "s|^WEB_API_URL=.*|WEB_API_URL=$STAGING_ORIGIN/api/v1|" \
+  -e "s|^WEB_API_ORIGIN=.*|WEB_API_ORIGIN=$STAGING_ORIGIN|" \
   -e 's|^WEB_ALLOW_LOCALHOST=.*|WEB_ALLOW_LOCALHOST=1|' \
   "$BACKEND_DIR/.env.ci" > "$ENV_FILE"
 
