@@ -29,6 +29,14 @@ export const reportQuerySchema = z.object({
   cursor: z.string().max(600).optional(),
 });
 
+export const memberSearchQuerySchema = z.object({
+  // Two characters keeps the read bounded and avoids dumping the directory for
+  // a single-letter query. An exact member id also matches through `q`.
+  q: z.string().trim().min(2).max(100),
+  limit: z.coerce.number().int().min(1).max(25).optional().default(10),
+  cursor: z.string().max(600).optional(),
+});
+
 export const appealQuerySchema = z.object({
   status: z.enum(['PENDING', 'ACCEPTED', 'REJECTED', 'ALL']).optional().default('PENDING'),
   limit: z.coerce.number().int().min(1).max(100).optional().default(50),
