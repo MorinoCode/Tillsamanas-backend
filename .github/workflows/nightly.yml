@@ -69,7 +69,8 @@ jobs:
       DR_API_IMAGE: tillsamanas-nightly-api:ci
       DR_API_PORT: '4330'
       DR_REQUIRE: '1'
-      DR_RESTORE_IMAGE: postgres:17
+      DR_POSTGRES_IMAGE: postgres:18-alpine
+      DR_RESTORE_IMAGE: postgres:18
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
