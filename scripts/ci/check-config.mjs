@@ -15,7 +15,7 @@ import dotenv from 'dotenv';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const backendDir = path.resolve(here, '../..');
-const envFile = path.join(backendDir, '.env.ci');
+const envFile = process.env.CI_ENV_FILE || path.join(backendDir, '.env.ci');
 
 const loaded = dotenv.config({ path: envFile, override: true });
 if (loaded.error) {
