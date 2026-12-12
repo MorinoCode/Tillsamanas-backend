@@ -28,6 +28,7 @@
     "inventory:build": "node scripts/inventory.mjs",
     "inventory:check": "node scripts/inventory.mjs --check",
     "authorization:check": "node scripts/authorization/check-matrix.mjs",
+    "test:authorization": "vitest run tests/unit/middleware.test.ts tests/unit/moderatorAuth.test.ts",
     "contract:update": "node scripts/contract/snapshot.mjs",
     "contract:fixture": "node scripts/contract/snapshot.mjs --fixture-breaking",
     "test:typecheck": "tsc -p tsconfig.test.json",
