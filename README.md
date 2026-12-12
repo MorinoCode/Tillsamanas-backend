@@ -175,10 +175,13 @@ passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
 broken links or silently dropping alerts.
-No GitHub Actions workflow or Dependabot configuration is committed in this
-repository. Run the gates locally: `npm run build`, `npm run lint`,
-`npm run test:unit`, `npm run test:regression` and `npm run test:e2e:security`
-(the last two need real Postgres/Redis).
+Pull requests run `.github/workflows/pr.yml` and gate four parallel jobs:
+lint + source/test typechecks, unit coverage, the OpenAPI contract and the
+authorization matrix. Run the same checks locally: `npm run lint`,
+`npm run typecheck`, `npm run test:typecheck`, `npm run test:coverage`,
+`npm run contract:check` and `npm run authorization:check`. Integration suites
+(`test:regression`, `test:e2e:security`) still need real Postgres/Redis and stay
+out of the fast pull-request gate.
 
 Frequent (15-minute) encrypted backups, the automated monthly restore drill,
 stale-backup/drill alerts and the sensitive-data integrity checks are documented
