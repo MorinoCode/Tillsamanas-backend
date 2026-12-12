@@ -46,6 +46,26 @@ describe('finishSuspension', () => {
     expect(boundary.enqueueEmail).not.toHaveBeenCalled();
   });
 
+  it('puts the member language on the appeal link', async () => {
+    boundary.enqueueEmail.mockResolvedValue(undefined);
+    await finishSuspension(
+      {
+        id: 'u1',
+        email: 'u1@example.test',
+        locale: 'sv',
+        until: new Date('2027-01-01T00:00:00Z'),
+      },
+      'reason'
+    );
+
+    expect(boundary.enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('&lang=sv'),
+        locale: 'sv',
+      })
+    );
+  });
+
   it('keeps the suspension when its notice cannot be queued', async () => {
     boundary.enqueueEmail.mockRejectedValue(new Error('smtp down'));
     await finishSuspension(

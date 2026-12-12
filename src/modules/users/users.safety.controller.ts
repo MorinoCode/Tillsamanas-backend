@@ -179,6 +179,7 @@ export const safetyMethods = {
           blocked: { select: PUBLIC_USER_FIELDS }
         }
       });
+      res.setHeader('Cache-Control', 'private, no-store');
       return res.status(200).json({
         success: true,
         count: blocks.length,

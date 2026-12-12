@@ -18,9 +18,46 @@ import { isLanguage } from './lang';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
+export type PendingAppealView = {
+  id: string;
+  message: string;
+  createdAt: Date;
+};
+
 export type SubmitAppealResult =
-  | { ok: true; id: string }
-  | { ok: false; code: 'invalid' | 'not_suspended' | 'rate_limited' };
+  | {
+      ok: true;
+      id: string;
+      createdAt: Date;
+      reason: string;
+      until: Date | null;
+    }
+  | { ok: false; code: 'invalid' | 'not_suspended' }
+  | {
+      ok: false;
+      code: 'rate_limited';
+      pending: PendingAppealView | null;
+      reason: string;
+      until: Date | null;
+    };
+
+/** The pending request for the current suspension episode, if one exists. */
+export async function findPendingAppeal(
+  userId: string,
+  suspendedAt: Date
+): Promise<PendingAppealView | null> {
+  return (
+    (await prisma.moderationAppeal.findFirst({
+      where: {
+        userId,
+        status: 'PENDING',
+        createdAt: { gte: suspendedAt },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, message: true, createdAt: true },
+    })) ?? null
+  );
+}
 
 function activeSuspension(user: {
   suspendedAt: Date | null;
@@ -30,8 +67,16 @@ function activeSuspension(user: {
   return !user.suspendedUntil || user.suspendedUntil.getTime() > Date.now();
 }
 
+type RateLimitedOutcome = {
+  code: 'rate_limited';
+  pending: PendingAppealView | null;
+  reason: string;
+  until: Date | null;
+};
+
 type SubmitOutcome =
-  | { code: 'invalid' | 'not_suspended' | 'rate_limited' }
+  | { code: 'invalid' | 'not_suspended' }
+  | RateLimitedOutcome
   | {
       appeal: { id: string; createdAt: Date };
       user: {
@@ -81,7 +126,26 @@ export async function submitAppeal(input: {
         where: { userId: user.id, createdAt: { gte: new Date(now - WEEK_MS) } },
       }),
     ]);
-    if (lastDay >= 1 || lastWeek >= 3) return { code: 'rate_limited' as const };
+    if (lastDay >= 1 || lastWeek >= 3) {
+      // A second tab can still hold the form after the first request committed.
+      // Return the pending episode so the HTML branch can show it instead of a
+      // generic refusal that makes the member think the first request vanished.
+      const pending = await tx.moderationAppeal.findFirst({
+        where: {
+          userId: user.id,
+          status: 'PENDING',
+          createdAt: { gte: user.suspendedAt! },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, message: true, createdAt: true },
+      });
+      return {
+        code: 'rate_limited',
+        pending: pending ?? null,
+        reason: user.suspensionReason || 'Safety review',
+        until: user.suspendedUntil,
+      };
+    }
 
     const appeal = await tx.moderationAppeal.create({
       data: {
@@ -95,7 +159,18 @@ export async function submitAppeal(input: {
     return { appeal, user } as const;
   });
 
-  if ('code' in outcome) return { ok: false, code: outcome.code };
+  if ('code' in outcome) {
+    if (outcome.code === 'rate_limited') {
+      return {
+        ok: false,
+        code: 'rate_limited',
+        pending: outcome.pending,
+        reason: outcome.reason,
+        until: outcome.until,
+      };
+    }
+    return { ok: false, code: outcome.code };
+  }
   const { appeal, user } = outcome;
 
   if (config.reportEmail) {
@@ -124,7 +199,13 @@ export async function submitAppeal(input: {
     }
   }
 
-  return { ok: true, id: appeal.id };
+  return {
+    ok: true,
+    id: appeal.id,
+    createdAt: appeal.createdAt,
+    reason: user.suspensionReason || 'Safety review',
+    until: user.suspendedUntil,
+  };
 }
 
 class StaleAppealSuspensionError extends Error {}

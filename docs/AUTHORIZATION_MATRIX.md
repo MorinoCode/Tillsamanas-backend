@@ -55,9 +55,9 @@ only executable change is the additional acceptance coverage in
 | POST | `/auth/refresh` | Public refresh-token capability | Rotating refresh token plus live session state | safety |
 | POST | `/auth/logout` | Public refresh-token capability | Idempotent revoke by refresh token; leaks nothing about existence | e2e |
 | POST | `/auth/resend-verification` | Member | `requireAuth`; per-user throttle and fresh token | safety |
-| POST | `/auth/accept-guidelines` | Member | `requireAuth`; writes only `req.user.id` | gap |
+| POST | `/auth/accept-guidelines` | Member | `requireAuth`; writes only `req.user.id` | e2e |
 | POST | `/auth/change-password` | Member | `requireAuth`; `securityLimiter`; current password required | e2e |
-| POST | `/auth/logout-all` | Member | `requireAuth`; revokes every session except the caller | e2e |
+| POST | `/auth/logout-all` | Member | `requireAuth`; revokes every live session, including the caller, and closes its sockets | e2e |
 
 ### Chat
 
@@ -203,9 +203,6 @@ The remaining gaps are missing negative coverage, ordered by value:
    `POST /auth/change-password` and `POST /auth/logout-all` have no target id,
    so cross-user IDOR is structurally impossible; their ownership/lifecycle
    coverage lives in `account-security.ts` and `two-account-flow.ts`.
-3. **`POST /auth/accept-guidelines` (low).** It writes only `req.user.id` and
-   is authenticated, but no acceptance script calls it directly. It cannot
-   address another member's row.
 
 Deliberate scope notes:
 

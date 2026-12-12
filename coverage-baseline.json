@@ -368,6 +368,28 @@
       },
       "tests": 884,
       "files": 65
+    },
+    {
+      "label": "sign out all devices pass",
+      "date": "2026-12-12",
+      "branches": {
+        "covered": 3658,
+        "total": 3658
+      },
+      "statements": {
+        "covered": 4800,
+        "total": 4800
+      },
+      "functions": {
+        "covered": 745,
+        "total": 745
+      },
+      "lines": {
+        "covered": 4440,
+        "total": 4440
+      },
+      "tests": 903,
+      "files": 66
     }
   ]
 }

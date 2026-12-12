@@ -141,6 +141,7 @@
     "moderation.ts",
     "moderationAppeals.ts",
     "moderationConsole.ts",
+    "moderationConsoleCopy.ts",
     "moderationNotices.ts",
     "moderationPages.ts",
     "moderatorAlerts.ts",

@@ -24,6 +24,11 @@ appeals (step 2b). It is intentionally a thin console, not a full admin panel.
   `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
 - Moderator accounts are created with `npm run moderator:create`; they are a
   separate principal from members.
+- The console UI is available in Persian, Swedish and English. `?lang=` wins,
+  then the HttpOnly `tills_console_lang` preference cookie, the browser's
+  `Accept-Language` (q-values respected), then English. An explicit choice is
+  saved; the visible language switch keeps the current report/appeal/queue deep
+  link. The page sets `lang`/`dir` to the active locale, so Persian is RTL.
 
 ## Queue ordering
 
@@ -66,6 +71,16 @@ approve/reject, the appeals queue, and the moderator sign-in audit.
 Opening a report detail is read-only. `POST /moderation/reports/:id/read` is the
 only transition that sets `readAt` and writes `REPORT_READ`, so the console's
 Mark read button is what marks a report read and moves it out of Unread.
+Resolving or dismissing a report, approving or rejecting a host review,
+accepting or rejecting an appeal, and revoking a session all open a localized
+confirmation dialog first. Cancel or Escape closes it without sending a
+request; the confirm button names the action, not a generic “OK”.
+
+The header shows the signed-in moderator and a localized Sign out button. It
+calls `POST /moderation/auth/logout`, revokes the session server-side, clears
+the cookie and returns to the sign-in shell. If the request fails, the console
+stays signed in and shows the localized failure; it never hides a live session
+without revoking it.
 
 Useful deep links (also used by alert emails):
 
@@ -205,15 +220,17 @@ With the API running in test mode (`RATE_LIMITS_DISABLED=1`,
    only from an allowlisted IP; a direct request with a spoofed
    `X-Forwarded-For` is not treated as an allowlisted client.
 2. Run `moderator:create`, open the console, complete TOTP, review the Sessions
-   tab, then sign out. Confirm the old token is rejected immediately and that
-   the auth trail contains challenge/MFA/session rows.
+   tab, then use the header Sign out button. Confirm the sign-in shell returns,
+   the cookie is gone, the old token is rejected immediately and the auth trail
+   contains challenge/MFA/session rows.
 3. Open the overdue queue, view evidence, and confirm one
    `EVIDENCE_VIEWED` row per view in `/moderation/actions`.
-4. Immediately try to resolve a report: the first destructive action must
-   open the password + code form. Re-authenticate (the current TOTP step is
-   accepted), resolve it, and confirm the reporter has a `REPORT_RESOLVED`
-   notification and a `report_outcome` outbox row. After five minutes the same
-   action must require re-authentication again.
+4. Immediately try to resolve a report: confirm the localized action dialog,
+   then the first destructive action must open the password + code form.
+   Re-authenticate (the current TOTP step is accepted), resolve it, and confirm
+   the reporter has a `REPORT_RESOLVED` notification and a `report_outcome`
+   outbox row. After five minutes the same action must require re-authentication
+   again. Cancel the dialog once and verify no request is sent.
 5. Suspend an account, take the appeal link from `account_suspended` mail,
    submit an appeal with no session, confirm it is in `/moderation/appeals`, and
    decide it; confirm the audit row.

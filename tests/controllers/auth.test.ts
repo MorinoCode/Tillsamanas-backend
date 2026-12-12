@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { app, bcryptMock, config } from './support/context';
+import { app, bcryptMock, config, ioMock } from './support/context';
 import { prismaMock } from './support/prisma';
 import { NOW, user, registrationBody } from './support/fixtures';
 import { authHeader, loginAs } from './support/http';
@@ -71,18 +71,44 @@ describe('auth', () => {
 
   it('records or rejects a guidelines version', async () => {
     const token = loginAs();
+    const anonymous = await request(app)
+      .post('/api/v1/auth/accept-guidelines')
+      .send({ version: COMMUNITY_GUIDELINES_VERSION });
+    expect(anonymous.status).toBe(401);
+
+    const missing = await request(app)
+      .post('/api/v1/auth/accept-guidelines')
+      .set(authHeader(token))
+      .send({});
+    expect(missing.status).toBe(400);
+
     const stale = await request(app)
       .post('/api/v1/auth/accept-guidelines')
       .set(authHeader(token))
       .send({ version: 'old' });
     expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({
+      success: false,
+      code: 'GUIDELINES_OUTDATED',
+      currentVersion: COMMUNITY_GUIDELINES_VERSION,
+    });
 
-    prismaMock.user.update.mockResolvedValue(user());
+    prismaMock.user.update.mockResolvedValue(
+      user({ guidelinesVersion: COMMUNITY_GUIDELINES_VERSION })
+    );
     const ok = await request(app)
       .post('/api/v1/auth/accept-guidelines')
       .set(authHeader(token))
       .send({ version: COMMUNITY_GUIDELINES_VERSION });
     expect(ok.status).toBe(200);
+    expect(ok.body.data.guidelinesVersion).toBe(COMMUNITY_GUIDELINES_VERSION);
+    expect(prismaMock.user.update).toHaveBeenCalledWith({
+      where: { id: 'u1' },
+      data: {
+        guidelinesVersion: COMMUNITY_GUIDELINES_VERSION,
+        guidelinesAcceptedAt: expect.any(Date),
+      },
+    });
   });
 
   it('rejects bad, unknown, deleted, wrong-password and suspended logins', async () => {
@@ -301,6 +327,30 @@ describe('auth', () => {
     expect(prismaMock.session.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'u1', revokedAt: null } })
     );
+    expect(res.body.data).toEqual({ revoked: 1, current: true });
+    expect(prismaMock.securityEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'u1',
+        event: 'SESSIONS_REVOKED',
+        metadata: { revoked: 1, scope: 'all' },
+      }),
+    });
+    expect(ioMock.disconnectSessionSockets).toHaveBeenCalledWith(ioMock.io, 'u1', {});
+  });
+
+  it('signs out all devices when no socket server is attached', async () => {
+    const original = ioMock.io;
+    (ioMock as { io: typeof ioMock.io | null }).io = null;
+    try {
+      const token = loginAs();
+      const res = await request(app)
+        .post('/api/v1/auth/logout-all')
+        .set(authHeader(token));
+      expect(res.status).toBe(200);
+      expect(ioMock.disconnectSessionSockets).not.toHaveBeenCalled();
+    } finally {
+      (ioMock as { io: typeof ioMock.io }).io = original;
+    }
   });
 
   it('rejects change-password validation, a missing user and a wrong current password', async () => {
@@ -324,6 +374,7 @@ describe('auth', () => {
       .set(authHeader(token))
       .send({ currentPassword: 'secret', newPassword: 'new-secret' });
     expect(wrong.status).toBe(400);
+    expect(wrong.body.code).toBe('INVALID_CURRENT_PASSWORD');
   });
 
   it('changes the password, revokes other sessions and audits the event', async () => {

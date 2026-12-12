@@ -66,9 +66,14 @@ describe('notifications', () => {
     });
   });
 
-  it('returns 401 without a bearer token', async () => {
-    const res = await request(app).get('/api/v1/notifications');
-    expect(res.status).toBe(401);
+  it('returns 401 without a bearer token for list, one read and read-all', async () => {
+    expect((await request(app).get('/api/v1/notifications')).status).toBe(401);
+    expect(
+      (await request(app).patch('/api/v1/notifications/n1/read')).status
+    ).toBe(401);
+    expect(
+      (await request(app).post('/api/v1/notifications/read-all')).status
+    ).toBe(401);
   });
 
   it('maps notification store failures to 500', async () => {

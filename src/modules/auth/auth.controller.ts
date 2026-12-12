@@ -31,6 +31,7 @@ import { COMMUNITY_GUIDELINES_VERSION as GUIDELINES_VERSION } from '../../servic
 import { findCity } from '../../data/cities';
 import type { AuthenticatedRequest } from '../../middlewares/auth';
 import { isSuspended } from '../../middlewares/auth';
+import { disconnectSessionSockets, getSocketIO } from '../chat/chat.gateway';
 import {
   clearRefreshCookie,
   cookieRequestAllowed,
@@ -614,9 +615,26 @@ export const AuthController = {
 
   async logoutAll(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
-      await revokeAllSessions(req.user!.id);
+      const revoked = await revokeAllSessions(req.user!.id);
       clearRefreshCookie(res);
-      return res.status(200).json({ success: true, message: 'Signed out on all devices' });
+      // A revoked access token is rejected on its next request, but an already
+      // open socket would keep receiving room events. Close every socket in the
+      // family, including this device, because logout-all includes the caller.
+      const io = getSocketIO();
+      if (io) await disconnectSessionSockets(io, req.user!.id, {});
+      await recordSecurityEvent({
+        userId: req.user!.id,
+        event: 'SESSIONS_REVOKED',
+        sessionId: req.user!.sessionId,
+        ip: req.ip,
+        userAgent: req.get('user-agent'),
+        metadata: { revoked, scope: 'all' },
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Signed out on all devices',
+        data: { revoked, current: true },
+      });
     } catch (err) {
       next(err);
     }
@@ -640,7 +658,13 @@ export const AuthController = {
 
       const passwordOk = await bcrypt.compare(currentPassword, user.password ?? '');
       if (!passwordOk) {
-        return res.status(400).json({ success: false, message: 'Current password is incorrect' });
+        return res
+          .status(400)
+          .json({
+            success: false,
+            code: 'INVALID_CURRENT_PASSWORD',
+            message: 'Current password is incorrect',
+          });
       }
 
       const passwordHash = await bcrypt.hash(newPassword, SALT_ROUNDS);

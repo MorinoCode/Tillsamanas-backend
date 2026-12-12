@@ -293,12 +293,60 @@ describe('moderation authentication and sessions', () => {
     expect(html.status).toBe(200);
     expect(html.headers['x-frame-options']).toBe('DENY');
     expect(html.headers['x-robots-tag']).toContain('noindex');
+    expect(html.text).toContain('<html lang="en" dir="ltr">');
+    expect(html.text).toContain('data-locale="en" data-dir="ltr"');
+    expect(html.text).toContain('>Newest</button>');
     const css = await request(app).get('/api/v1/moderation/console.css');
     expect(css.status).toBe(200);
     expect(css.headers['content-type']).toContain('text/css');
     const js = await request(app).get('/api/v1/moderation/console.js');
     expect(js.status).toBe(200);
     expect(js.headers['content-type']).toContain('javascript');
+  });
+
+  it('negotiates the console copy from ?lang and Accept-Language', async () => {
+    const fa = await request(app).get('/api/v1/moderation/console?lang=fa');
+    expect(fa.status).toBe(200);
+    expect(fa.headers.vary).toContain('Accept-Language');
+    expect(fa.headers.vary).toContain('Cookie');
+    expect(fa.text).toContain('<html lang="fa" dir="rtl">');
+    expect(fa.text).toContain('data-locale="fa" data-dir="rtl"');
+    expect(fa.text).toContain('<title>کنسول مدیریت</title>');
+    expect(fa.text).toContain('lang="fa" dir="rtl"');
+    expect(fa.text).toContain('درخواست‌های زیادی فرستاده شد.');
+    expect(fa.text).toContain('>جدیدترین</button>');
+    expect(fa.text).toContain('>تلاش دوباره</button>');
+    const cookie = String(fa.headers['set-cookie']);
+    expect(cookie).toContain('tills_console_lang=fa');
+    expect(cookie).toContain('Path=/api/v1/moderation');
+    expect(cookie).toContain('HttpOnly');
+    expect(cookie).toContain('SameSite=Lax');
+    expect(cookie).toMatch(/Max-Age=\d+/);
+
+    const saved = await request(app)
+      .get('/api/v1/moderation/console')
+      .set('Cookie', 'tills_console_lang=fa')
+      .set('Accept-Language', 'en-US,en;q=0.9');
+    expect(saved.text).toContain('<html lang="fa" dir="rtl">');
+    expect(saved.text).toContain('data-locale="fa" data-dir="rtl"');
+    expect(String(saved.headers['set-cookie'] ?? '')).not.toContain('tills_console_lang');
+
+    const sv = await request(app)
+      .get('/api/v1/moderation/console')
+      .set('Accept-Language', 'sv-SE,sv;q=0.9,en;q=0.8');
+    expect(sv.status).toBe(200);
+    expect(sv.text).toContain('<html lang="sv" dir="ltr">');
+    expect(sv.text).toContain('data-locale="sv" data-dir="ltr"');
+    expect(sv.text).toContain('Det finns inga rader i den här vyn.');
+    expect(sv.text).toContain('>Senaste</button>');
+
+    const fallback = await request(app)
+      .get('/api/v1/moderation/console?lang=de')
+      .set('Accept-Language', 'de-DE,fr;q=0.7');
+    expect(fallback.text).toContain('data-locale="en" data-dir="ltr"');
+
+    const repeated = await request(app).get('/api/v1/moderation/console?lang=fa&lang=sv');
+    expect(repeated.text).toContain('data-locale="fa" data-dir="rtl"');
   });
 });
 

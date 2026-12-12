@@ -426,11 +426,12 @@ export async function revokeSessionByRefresh(refreshToken: string): Promise<void
   });
 }
 
-export async function revokeAllSessions(userId: string): Promise<void> {
-  await prisma.session.updateMany({
+export async function revokeAllSessions(userId: string): Promise<number> {
+  const result = await prisma.session.updateMany({
     where: { userId, revokedAt: null },
     data: revokedSessionData(),
   });
+  return result.count;
 }
 
 /** Active sessions for the member's own security page, current flagged. */

@@ -363,7 +363,7 @@ export async function finishSuspension(user: SuspendedUser, reason: string): Pro
   const mail = suspensionEmail(lang, {
     reason: reason.trim(),
     until: user.until,
-    appealUrl: appealUrl(user.id, user.until),
+    appealUrl: appealUrl(user.id, user.until, lang),
   });
   try {
     await enqueueEmail({

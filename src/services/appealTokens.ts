@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { config } from '../config';
+import { isLanguage } from './lang';
 
 /**
  * A capability link for contesting a suspension. It is signed with its own
@@ -47,10 +48,15 @@ export function verifyAppealToken(token: string): { userId: string } | null {
  * remaining suspension plus a week; otherwise a long suspension would leave
  * the member with an expired link and no way to request another.
  */
-export function appealUrl(userId: string, suspendedUntil?: Date | null): string {
+export function appealUrl(
+  userId: string,
+  suspendedUntil?: Date | null,
+  lang?: string | null
+): string {
   const remaining = suspendedUntil
     ? suspendedUntil.getTime() - Date.now() + 7 * DAY_MS
     : 0;
   const ttl = Math.max(APPEAL_TTL_MS, remaining);
-  return `${config.publicApiUrl}/appeals?token=${encodeURIComponent(createAppealToken(userId, ttl))}`;
+  const locale = isLanguage(lang) ? `&lang=${lang}` : '';
+  return `${config.publicApiUrl}/appeals?token=${encodeURIComponent(createAppealToken(userId, ttl))}${locale}`;
 }

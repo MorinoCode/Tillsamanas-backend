@@ -100,6 +100,9 @@ describe('submitAppeal', () => {
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: false,
       code: 'rate_limited',
+      pending: null,
+      reason: 'Harassment',
+      until: SUSPENDED_USER.suspendedUntil,
     });
     expect(serviceDb.moderationAppeal.create).not.toHaveBeenCalled();
   });
@@ -111,6 +114,9 @@ describe('submitAppeal', () => {
     await expect(submitAppeal({ token, message: 'please reconsider' })).resolves.toEqual({
       ok: true,
       id: 'appeal-1',
+      createdAt: new Date('2026-11-02T00:00:00Z'),
+      reason: 'Harassment',
+      until: SUSPENDED_USER.suspendedUntil,
     });
     expect(serviceDb.moderationAppeal.create).toHaveBeenCalledWith({
       data: {
@@ -141,6 +147,9 @@ describe('submitAppeal', () => {
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: true,
       id: 'appeal-1',
+      createdAt: new Date('2026-11-02T00:00:00Z'),
+      reason: 'Harassment',
+      until: SUSPENDED_USER.suspendedUntil,
     });
     expect(serviceDb.moderationAppeal.create).toHaveBeenCalledWith({
       data: {
@@ -164,6 +173,9 @@ describe('submitAppeal', () => {
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: true,
       id: 'appeal-1',
+      createdAt: new Date('2026-11-02T00:00:00Z'),
+      reason: 'Safety review',
+      until: SUSPENDED_USER.suspendedUntil,
     });
     expect(serviceDb.moderationAppeal.create).toHaveBeenCalledWith({
       data: {

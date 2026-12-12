@@ -10,23 +10,31 @@ import { config } from '../config';
 export const MODERATOR_COOKIE_NAME = 'tills_moderator';
 export const MODERATOR_COOKIE_PATH = '/api/v1/moderation';
 
-export function moderatorTokenFromCookie(req: Request): string | null {
+/** Read one cookie without adding a parser dependency to the app. */
+export function cookieValueFromRequest(
+  req: Pick<Request, 'headers'>,
+  name: string
+): string | null {
   const header = req.headers.cookie;
   if (!header) return null;
 
   for (const part of header.split(';')) {
     const separator = part.indexOf('=');
     if (separator < 0) continue;
-    if (part.slice(0, separator).trim() !== MODERATOR_COOKIE_NAME) continue;
+    if (part.slice(0, separator).trim() !== name) continue;
     const raw = part.slice(separator + 1).trim();
     try {
       return decodeURIComponent(raw);
     } catch {
-      // Let token verification reject a malformed escape instead of throwing.
+      // Let the caller reject a malformed escape instead of throwing.
       return raw;
     }
   }
   return null;
+}
+
+export function moderatorTokenFromCookie(req: Request): string | null {
+  return cookieValueFromRequest(req, MODERATOR_COOKIE_NAME);
 }
 
 /**

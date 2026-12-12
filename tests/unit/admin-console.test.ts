@@ -34,9 +34,12 @@ vi.mock('../../src/services/emailTemplates', () => ({
 }));
 
 import {
+  CONSOLE_COPY,
   CONSOLE_CSS,
   CONSOLE_HTML,
   CONSOLE_JS,
+  renderConsoleHtml,
+  resolveConsoleLocale,
 } from '../../src/services/moderationConsole';
 import { alertModeratorSecurity } from '../../src/services/moderatorAlerts';
 import {
@@ -48,9 +51,22 @@ import { appealPage, escapeHtml } from '../../src/services/moderationPages';
 describe('admin console shell', () => {
   it('is a static noindex shell with no embedded data or credentials', () => {
     expect(CONSOLE_HTML).toContain('<meta name="robots" content="noindex,nofollow">');
-    expect(CONSOLE_HTML).toContain('Moderation console');
+    expect(CONSOLE_HTML).toContain('<title>{{title}}</title>');
+    expect(CONSOLE_HTML).toContain('<html lang="{{lang}}" dir="{{dir}}">');
+    expect(CONSOLE_HTML).toContain('class="reauth-field"');
+    expect(CONSOLE_HTML).toContain('{{reauthCode}}');
+    expect(CONSOLE_HTML).toContain('placeholder="MFA"');
+    expect(CONSOLE_HTML).not.toContain('inputmode="numeric"');
+    expect(CONSOLE_HTML).toContain('inputmode="text"');
+    expect(CONSOLE_HTML).toContain("data-copy='{{copyJson}}'");
+    expect(CONSOLE_HTML).toContain('>{{retry}}</button>');
+    expect(CONSOLE_HTML).toContain('<dialog id="confirm"');
+    expect(CONSOLE_HTML).toContain('class="langs"');
+    expect(CONSOLE_HTML).toContain('id="signout"');
     expect(CONSOLE_HTML).toContain('id="login"');
     expect(CONSOLE_HTML).toContain('id="app"');
+    expect(CONSOLE_HTML).toContain('id="connection"');
+    expect(CONSOLE_HTML).toContain('role="status" aria-live="polite"');
     expect(CONSOLE_HTML).not.toMatch(/Bearer\s+[A-Za-z0-9._-]{20,}/);
   });
 
@@ -59,6 +75,7 @@ describe('admin console shell', () => {
     expect(CONSOLE_HTML).toContain('/api/v1/moderation/console.js');
     expect(CONSOLE_CSS).toContain(':root{color-scheme:light}');
     expect(CONSOLE_CSS).toContain('.tabs button[aria-current');
+    expect(CONSOLE_CSS).toContain('#connection-retry{min-height:44px');
   });
 
   it('ships syntactically valid JavaScript with the documented API routes', () => {
@@ -83,9 +100,121 @@ describe('admin console shell', () => {
     expect(CONSOLE_JS).toContain("'x-requested-with': 'fetch'");
     expect(CONSOLE_JS).toContain("path.indexOf('/auth/reauth') !== 0");
     expect(CONSOLE_JS).toContain("response.status === 401");
-    expect(CONSOLE_JS).toContain("el('login-status').textContent = 'Verifying…'");
+    expect(CONSOLE_JS).toContain("el('login-status').textContent = copy('verifying')");
     expect(CONSOLE_JS).toContain('showStatsUnavailable');
-    expect(CONSOLE_JS).toContain("stats.textContent = 'Summary unavailable.'");
+    expect(CONSOLE_JS).toContain("stats.textContent = copy('summaryUnavailable')");
+    expect(CONSOLE_JS).toContain("showConnection('offline')");
+    expect(CONSOLE_JS).toContain("showConnection('rate', url)");
+    expect(CONSOLE_JS).toContain('if (url === rateUrl) clearConnection();');
+    expect(CONSOLE_JS).toContain("copy(kind === 'rate' ? 'rate' : 'offline')");
+    expect(CONSOLE_JS).toContain("copy('empty')");
+    expect(CONSOLE_JS).toContain("api('/auth/logout'");
+    expect(CONSOLE_JS).toContain("copy(enumKey('reason', value))");
+    expect(CONSOLE_JS).not.toContain('No rows in this view.');
+    expect(CONSOLE_JS).not.toContain('Wait a moment, then try again.');
+    expect(CONSOLE_JS).not.toContain('The queue on screen may be out of date');
+    expect(CONSOLE_JS).toContain("window.addEventListener('offline'");
+  });
+
+  it('resolves the console locale from the query, then Accept-Language', () => {
+    expect(resolveConsoleLocale('fa')).toBe('fa');
+    expect(resolveConsoleLocale('SV')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'de-DE', 'sv')).toBe('sv');
+    expect(resolveConsoleLocale('en', 'sv-SE', 'de')).toBe('en');
+    expect(resolveConsoleLocale(undefined, 'en-US', 'invalid')).toBe('en');
+    expect(resolveConsoleLocale('de', 'sv-SE,en;q=0.8')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'fa-IR,fa;q=0.9,en;q=0.8')).toBe('fa');
+    expect(resolveConsoleLocale(['sv', 'fa'])).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'de-DE,fr;q=0.7')).toBe('en');
+    expect(resolveConsoleLocale('de', undefined)).toBe('en');
+    // q-values are authoritative, and q=0 means the language is refused.
+    expect(resolveConsoleLocale(undefined, 'en;q=0, fa;q=1')).toBe('fa');
+    expect(resolveConsoleLocale(undefined, 'sv;q=0.2, en;q=0.9')).toBe('en');
+    expect(resolveConsoleLocale(undefined, 'en;q=0')).toBe('en');
+    expect(resolveConsoleLocale('sv', 'fa-IR', 'de')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'fa-IR', 'sv')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, ['sv', 'fa'])).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'sv;foo=1')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'en;q=oops, sv;q=0.5')).toBe('sv');
+    expect(resolveConsoleLocale(undefined, 'sv;q=0.5, en;q=0.5')).toBe('sv');
+  });
+
+  it('fails closed when the shell still has a copy token after rendering', () => {
+    const original = CONSOLE_COPY.en.strings;
+    const { retry: _retry, ...withoutRetry } = original;
+    CONSOLE_COPY.en.strings = withoutRetry as typeof original;
+    try {
+      expect(() => renderConsoleHtml('en')).toThrow('unresolved copy token');
+    } finally {
+      CONSOLE_COPY.en.strings = original;
+    }
+  });
+
+  it('renders the pending appeal date in English too', () => {
+    const html = appealPage({
+      lang: 'en',
+      token: '',
+      state: 'pending',
+      message: 'Please review this.',
+      submittedAt: new Date('2026-12-10T11:00:00.000Z'),
+    });
+    expect(html).toContain('UTC');
+    expect(html).toContain('10 Dec 2026');
+
+    const fa = appealPage({
+      lang: 'fa',
+      token: '',
+      state: 'pending',
+      message: 'لطفاً بررسی کنید.',
+      submittedAt: new Date('2026-12-10T11:00:00.000Z'),
+    });
+    expect(fa).toContain('UTC');
+    expect(fa).toContain('<html lang="fa" dir="rtl">');
+  });
+
+  it('renders every locale from the one copy map', () => {
+    for (const locale of ['fa', 'sv', 'en'] as const) {
+      const copy = CONSOLE_COPY[locale];
+      const html = renderConsoleHtml(locale);
+      expect(html).toContain(`<html lang="${locale}" dir="${copy.dir}">`);
+      expect(html).toContain(`data-locale="${locale}" data-dir="${copy.dir}"`);
+      expect(html).toContain(`>${copy.strings.retry}</button>`);
+      expect(html).toContain(`>${copy.strings.tabsNewest}</button>`);
+      expect(html).toContain(`>${copy.strings.confirmCancel}</button>`);
+      expect(html).not.toMatch(/\{\{[a-z][a-zA-Z]*\}\}/);
+
+      const attribute = /data-copy='([^']*)'/.exec(html)?.[1];
+      expect(attribute, `${locale} ships its copy JSON`).toBeTruthy();
+      const decoded = attribute!
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+      expect(JSON.parse(decoded)).toEqual(copy.strings);
+    }
+    expect(CONSOLE_COPY.en.strings.empty).toBe('No rows in this view.');
+    expect(CONSOLE_COPY.fa.strings.retry).toBe('تلاش دوباره');
+    expect(CONSOLE_COPY.sv.strings.rate).toContain('För många förfrågningar');
+    expect(CONSOLE_COPY.en.strings.reasonSAFETY_RISK).toBe('Safety risk');
+    expect(CONSOLE_COPY.sv.strings.valueREVIEWED).toBe('Granskad');
+    expect(CONSOLE_COPY.fa.strings.signOut).toBe('خروج');
+  });
+
+  it('keeps every statically referenced copy key in all three maps', () => {
+    const english = CONSOLE_COPY.en.strings as Record<string, string>;
+    const used = new Set<string>();
+    for (const pattern of [
+      /copy\('([^']+)'\)/g,
+      /format\('([^']+)'/g,
+      /failure\('([^']+)'/g,
+    ]) {
+      for (const match of CONSOLE_JS.matchAll(pattern)) used.add(match[1]);
+    }
+    for (const key of used) expect(english, `JS key ${key}`).toHaveProperty(key);
+    for (const locale of ['fa', 'sv', 'en'] as const) {
+      expect(Object.keys(CONSOLE_COPY[locale].strings)).toEqual(Object.keys(english));
+    }
   });
 });
 
@@ -108,20 +237,24 @@ describe('appealPage', () => {
     expect(html).toContain('Sara &lt;Admin&gt;');
     expect(html).toContain('<textarea id="message"');
     expect(html).toContain('maxlength="2000"');
+    expect(html).toContain('name="lang" value="fa"');
+    expect(html).toContain(
+      'action="/api/v1/appeals?token=a%22b%3Cc&amp;lang=fa"'
+    );
   });
 
   it('renders left-to-right Swedish and English forms', () => {
     expect(appealPage({ lang: 'sv', token: 't', state: 'form' })).toContain(
-      '<html lang="sv">'
+      '<html lang="sv" dir="ltr">'
     );
     expect(appealPage({ lang: 'en', token: 't', state: 'form' })).toContain(
-      '<html lang="en">'
+      '<html lang="en" dir="ltr">'
     );
   });
 
   it('renders every terminal state without the form', () => {
     for (const state of [
-      'submitted',
+      'pending',
       'invalid',
       'not_suspended',
       'rate_limited',
@@ -129,9 +262,72 @@ describe('appealPage', () => {
     ] as const) {
       const html = appealPage({ lang: 'en', token: 't', state });
       expect(html).not.toContain('<form');
-      expect(html).toContain('<p>');
+      expect(html).toContain('<p');
       expect(html).toContain('noindex,nofollow');
+      if (state !== 'pending') {
+        expect(html).toContain('role="alert"');
+        expect(html).toContain('tabindex="-1"');
+      }
     }
+  });
+
+  it('does not promise a 24-hour retry after the weekly cap', () => {
+    const html = appealPage({ lang: 'en', token: 't', state: 'rate_limited' });
+    expect(html).toContain('several requests recently');
+    expect(html).not.toContain('last 24 hours');
+  });
+
+  it('shows the pending message, reason and time as one live status', () => {
+    const createdAt = new Date('2026-12-12T10:30:00.000Z');
+    const html = appealPage({
+      lang: 'en',
+      token: 't',
+      state: 'pending',
+      message: 'Please <review> this.',
+      submittedAt: createdAt,
+      reason: 'Repeated spam',
+      until: new Date('2026-12-15T10:30:00.000Z'),
+    });
+    expect(html).toContain('role="status"');
+    expect(html).toContain('tabindex="-1" autofocus');
+    expect(html).toContain('Please &lt;review&gt; this.');
+    expect(html).toContain('Repeated spam');
+    expect(html).toContain('datetime="2026-12-12T10:30:00.000Z"');
+    expect(html).toContain('datetime="2026-12-15T10:30:00.000Z"');
+    expect(html).not.toContain('<form');
+  });
+
+  it('renders a duplicate pending submission as one alert with the stored request', () => {
+    const html = appealPage({
+      lang: 'sv',
+      token: 't',
+      state: 'pending',
+      duplicate: true,
+      message: 'Min första begäran.',
+      submittedAt: new Date('2026-12-12T10:30:00.000Z'),
+      reason: 'Spam',
+    });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Min första begäran.');
+    expect(html).toContain('Ingen ny begäran skickades.');
+    expect(html).not.toContain('role="status"');
+    expect(html).not.toContain('<form');
+  });
+
+  it('renders a validation failure with only the failed field described', () => {
+    const html = appealPage({
+      lang: 'fa',
+      token: 't',
+      state: 'form',
+      formError: true,
+      message: 'کوتاه <b>',
+    });
+    expect(html).toContain('id="message-error"');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('aria-invalid="true"');
+    expect(html).toContain('aria-describedby="message-error"');
+    expect(html).toContain('autofocus');
+    expect(html).toContain('کوتاه &lt;b&gt;');
   });
 });
 

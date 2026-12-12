@@ -572,6 +572,7 @@ describe('users', () => {
     ]);
     const list = await request(app).get('/api/v1/users/me/blocks').set(authHeader(token));
     expect(list.status).toBe(200);
+    expect(list.headers['cache-control']).toBe('private, no-store');
     expect(list.body.data[0].blockedAt).toBe(NOW.toISOString());
   });
 

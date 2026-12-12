@@ -147,10 +147,11 @@ describe('appealTokens', () => {
     expect(verifyAppealToken(`${badExp}.${sign(badExp)}`)).toBeNull();
   });
 
-  it('builds a public appeal URL from the API origin', () => {
-    const url = appealUrl('user-1');
+  it('builds a public appeal URL from the API origin in the member language', () => {
+    const url = appealUrl('user-1', null, 'sv');
     expect(url.startsWith(`${config.publicApiUrl}/appeals?token=`)).toBe(true);
-    const token = decodeURIComponent(url.split('token=')[1]);
+    expect(url.endsWith('&lang=sv')).toBe(true);
+    const token = decodeURIComponent(url.split('token=')[1].split('&')[0]);
     expect(verifyAppealToken(token)).toEqual({ userId: 'user-1' });
   });
 

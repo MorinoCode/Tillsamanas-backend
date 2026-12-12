@@ -9,7 +9,13 @@ import {
   urgentPendingReportWhere,
 } from '../../services/reportSla';
 import { decideAppeal as decideAppealRecord } from '../../services/moderationAppeals';
-import { CONSOLE_CSS, CONSOLE_HTML, CONSOLE_JS } from '../../services/moderationConsole';
+import { CONSOLE_CSS, CONSOLE_JS, renderConsoleHtml } from '../../services/moderationConsole';
+import {
+  CONSOLE_LOCALE_COOKIE,
+  consoleLocaleFrom,
+  resolveConsoleLocale,
+} from '../../services/moderationConsoleCopy';
+import { cookieValueFromRequest } from '../../services/moderatorCookie';
 import {
   appealDecisionSchema,
   appealQuerySchema,
@@ -25,9 +31,30 @@ export const consoleMethods = {
    * browser then calls the API directly and MODERATION_IP_ALLOWLIST sees the
    * operator's address. It contains no data until a moderator token is used.
    */
-  consoleHtml(_req: ModeratorRequest, res: Response) {
+  consoleHtml(req: ModeratorRequest, res: Response) {
+    const query = Array.isArray(req.query.lang) ? req.query.lang[0] : req.query.lang;
+    const locale = resolveConsoleLocale(
+      req.query.lang,
+      req.headers['accept-language'],
+      cookieValueFromRequest(req, CONSOLE_LOCALE_COOKIE)
+    );
     hardenConsole(res);
-    return res.type('html').send(CONSOLE_HTML);
+    res.setHeader('Vary', 'Accept-Language, Cookie');
+    const chosen = consoleLocaleFrom(query);
+    if (chosen) {
+      // Only an explicit switch is remembered; a browser-language guess must
+      // not override the next browser the moderator uses. Lax (not Strict) is
+      // required for a link from another site to keep the choice; this cookie
+      // only chooses presentation and is never an authorisation credential.
+      res.cookie(CONSOLE_LOCALE_COOKIE, chosen, {
+        httpOnly: true,
+        secure: config.isProduction,
+        sameSite: 'lax',
+        path: '/api/v1/moderation',
+        maxAge: 365 * 24 * 60 * 60 * 1000,
+      });
+    }
+    return res.type('html').send(renderConsoleHtml(locale));
   },
 
   consoleCss(_req: ModeratorRequest, res: Response) {

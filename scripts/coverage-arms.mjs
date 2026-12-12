@@ -88,6 +88,21 @@ const REMOVED = [
 ];
 
 const PASS_NOTES = {
+  'sign out all devices pass': `### What changed in this pass
+
+- \`POST /auth/logout-all\` now returns the revoked session count, clears the
+  refresh cookie, closes every socket owned by the member (including the
+  caller) and records a \`SESSIONS_REVOKED\` security event. Controller tests
+  cover both the attached and absent socket server, the cookie response and the
+  failure path.
+- The security-settings UI drives that endpoint behind a described, focus-trapped
+  confirmation dialog. Its 500/network state keeps the session and shows one
+  inline alert; an unresolved 401 after refresh is surfaced as an expired
+  current session, never as an all-devices success. Unit tests cover both send
+  guards, the stale list generation, refresh-and-retry and every outcome arm.
+- Six tests close the remaining measured arms in the appeal error page, the
+  console locale query array and the pending-date formatter. No coverage ignore,
+  threshold change or file exclusion was added; all measured totals are 100%.`,
   '100% coverage closure pass': `### What changed in this pass
 
 - Nine uncovered constructs were removed rather than suppressed: the eight
