@@ -252,7 +252,10 @@ compose down -v --remove-orphans >/dev/null 2>&1 || true
 assert_no_leftovers "clean start"
 
 log "starting the empty PostgreSQL container"
-compose up -d --wait --wait-timeout 90 postgres
+if ! compose up -d --wait --wait-timeout 90 postgres; then
+  compose logs --no-color postgres 2>/dev/null | tail -80 >&2 || true
+  die "the empty PostgreSQL container did not become ready"
+fi
 
 log "restoring artifact $BACKUP_NAME (api image $API_IMAGE_ID)"
 set +e
