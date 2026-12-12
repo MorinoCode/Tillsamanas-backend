@@ -176,8 +176,8 @@ explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
 broken links or silently dropping alerts.
 Pull requests run `.github/workflows/pr.yml` and gate four parallel jobs:
-lint + source/test typechecks, unit coverage, the OpenAPI contract and the
-authorization matrix. Run the same checks locally: `npm run lint`,
+lint + source/test typechecks, unit coverage, the OpenAPI contract, and the
+authorization matrix plus its focused middleware and moderator auth tests. Run the same checks locally: `npm run lint`,
 `npm run typecheck`, `npm run test:typecheck`, `npm run test:coverage`,
 `npm run contract:check` and `npm run authorization:check`. Integration suites
 (`test:regression`, `test:e2e:security`) still need real Postgres/Redis and stay
