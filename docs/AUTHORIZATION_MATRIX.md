@@ -233,10 +233,11 @@ fresh PostgreSQL and a real Express server. It proves enrollment, confirmation,
 challenge-only login with no token, refresh cookie or session row, successful
 TOTP verification, wrong-code rejection, rejected replay of an already-used
 TOTP step, lockout after five failures, single-use recovery, a real
-`@simplewebauthn` registration and ES256 assertion, and disable requiring a live
-factor while revoking other sessions. The passkey is a software authenticator
-with a local P-256 key; the server verifies it with the production library, not
-a mock.
+`@simplewebauthn` registration and ES256 assertion, a concurrent double-spend of
+one registration challenge producing exactly one credential, and disable
+requiring a live factor while keeping the caller token and revoking the other
+session token. The passkey is a software authenticator with a local P-256 key;
+the server verifies it with the production library, not a mock.
 
 ## Coverage added in the safety pass
 

@@ -163,8 +163,8 @@ npm run test:e2e:security
 
 The wrapper starts a disposable PostgreSQL (`tillsamanas_security_test`), applies
 every migration, boots the real Express app in-process and uses `MAIL_TRANSPORT=file`.
-It proves 203 checks in the main process plus 3 limiter checks in a second process
-with `RATE_LIMITS_DISABLED=0`, including:
+It proves the full account-security suite in the main process plus 3 limiter
+checks in a second process with `RATE_LIMITS_DISABLED=0`, including:
 
 * change-password keeps the current session and revokes the other two;
 * wrong/reused current password is rejected;
@@ -177,7 +177,9 @@ with `RATE_LIMITS_DISABLED=0`, including:
 * member/moderation route isolation: no-auth member is 401, member token on
   moderation is 401, and the moderator MFA/session flow still returns 200;
 * member MFA enrollment: the TOTP secret is encrypted at rest, a wrong code does
-  not confirm, a live code activates the factor, and ten recovery codes exist;
+  not confirm, a live code activates the factor, ten recovery codes exist, and
+  the stored recovery values are the keyed hashes of those codes in order (no
+  plaintext is stored);
 * factor-gated login: the challenge response has no token, refresh token,
   cookie or user object, and the active session count does not change;
 * a wrong second-factor code is rejected without a session; a live TOTP code
@@ -187,8 +189,11 @@ with `RATE_LIMITS_DISABLED=0`, including:
 * a software authenticator registers a real passkey, the production WebAuthn
   library verifies a real ES256 assertion, the counter advances, and the login
   session is created only after the assertion;
+* two concurrent registrations for one challenge produce exactly one credential
+  and one rejection, so a challenge cannot be spent twice;
 * disable requires the password plus a live factor, deletes the TOTP row,
-  passkey rows and pending challenges, and revokes every other session;
+  passkey rows and pending challenges, keeps the caller token and revokes the
+  other session token;
 * the security audit contains the expected events and its retention prune
 removes exactly the old row;
 * the email-change prune removes exactly the expired row and keeps a fresh one;
