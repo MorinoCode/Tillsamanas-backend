@@ -15,6 +15,14 @@ two-sided email change. Moderator sessions remain a separate principal under
 | `POST` | `/api/v1/users/me/sessions/revoke-others` | member | Revoke all active sessions except the caller's |
 | `POST` | `/api/v1/users/me/email-change` | member | Start a two-sided change; always the same generic 200 after the password check |
 | `POST` | `/api/v1/auth/confirm-email-change` | public token | Consume one side; both sides complete the change |
+| `GET` | `/api/v1/auth/mfa` | member | Confirmed factors, remaining recovery codes and passkey metadata |
+| `POST` | `/api/v1/auth/mfa/totp/start` | member | Start authenticator enrollment; secret, otpauth URI and recovery codes are returned once |
+| `POST` | `/api/v1/auth/mfa/totp/confirm` | member | Confirm the pending secret with a live code |
+| `POST` | `/api/v1/auth/mfa/passkey/options` | member | WebAuthn registration options; requires a confirmed authenticator |
+| `POST` | `/api/v1/auth/mfa/passkey` | member | Verify attestation and store the passkey |
+| `POST` | `/api/v1/auth/mfa/disable` | member | Password (+ live TOTP/recovery when TOTP is confirmed) removes all factors |
+| `POST` | `/api/v1/auth/mfa/verify` | public challenge | Finish a password login with TOTP or a recovery code |
+| `POST` | `/api/v1/auth/mfa/passkey/verify` | public challenge | Finish a password login with a passkey |
 
 `x-device-id` is an optional stable client id (`[A-Za-z0-9._-]{8,128}`). Without
 it the user-agent is used. The server stores only
@@ -32,6 +40,44 @@ every other access/refresh token becomes 401 immediately, and an old email-chang
 link stops working. A wrong current password or reusing the same password is a
 400; the response never reveals whether the account exists. A password reset
 applies the same pending-link invalidation in its own transaction.
+
+## Member MFA
+
+A member enables a second factor from the authenticated security settings. TOTP
+enrollment returns the base32 secret, an `otpauth://` URI and ten recovery codes
+exactly once. The secret is stored as AES-256-GCM ciphertext under
+`MEMBER_MFA_KEY` (falling back to `MODERATOR_MFA_KEY` when unset); recovery codes
+are keyed SHA-256 hashes and each is deleted when consumed. The factor is not
+active until `POST /auth/mfa/totp/confirm` verifies a live code.
+
+A passkey is registered only after the authenticator app is confirmed, so it is
+an alternative second factor rather than a way to create a passkey-only account
+that a stolen password could reduce to password-only. The server stores the
+credential id, public key, signature counter and transports. The
+relying party id and origin are `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults:
+the hostname and origin of `PUBLIC_WEB_URL`); both must match the deployment or
+the browser will reject the credential.
+
+Once `POST /auth/login` verifies the password, an account with a confirmed
+factor gets a five-minute `challengeId` and the methods it can use, and no
+access token, refresh token, cookie or `user` object. `POST /auth/mfa/verify`
+accepts a TOTP or a single-use recovery code; `POST /auth/mfa/passkey/verify`
+accepts a WebAuthn assertion. The challenge is consumed in one conditional
+write, is locked after five wrong attempts, and the TOTP step is advanced
+conditionally so a captured code cannot be replayed. Only after one of those
+proofs succeeds does the server create a session, set the refresh cookie and
+record `MFA_LOGIN_SUCCEEDED` (plus `RECOVERY_CODE_USED` for a recovery code).
+
+Disabling requires the password. When TOTP is confirmed it also requires a live
+authenticator or recovery code, so a stolen session cannot remove the factor;
+disable deletes the factor rows, revokes other sessions and records
+`MFA_DISABLED`. A reset is disable followed by a fresh enrollment, which
+rotates the secret and the recovery codes.
+
+Rate limits: login and both verification endpoints use `authLimiter` (20 per IP
+per 15 minutes); enrollment and disable use the per-member `securityLimiter`
+(10 per hour). Audit events are `MFA_ENABLED`, `MFA_DISABLED`,
+`MFA_LOGIN_SUCCEEDED`, `MFA_FAILED`, `RECOVERY_CODE_USED` and `PASSKEY_ADDED`.
 
 ## Sessions
 

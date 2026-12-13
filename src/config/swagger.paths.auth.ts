@@ -95,6 +95,113 @@ export const authPaths = {
       }),
     },
 
+    '/auth/mfa': {
+      get: operation('Auth', 'Read the member second-factor status', {
+        auth: 'member',
+        responses: {
+          200: json(
+            'Confirmed TOTP, remaining recovery codes and passkey metadata. Secrets and public keys are never returned.'
+          ),
+        },
+        errors: [401],
+      }),
+    },
+
+    '/auth/mfa/totp/start': {
+      post: operation('Auth', 'Start or restart authenticator-app enrollment', {
+        auth: 'member',
+        description:
+          'Returns the base32 secret, otpauth URI and ten recovery codes once. The secret is stored only as AES-GCM ciphertext; the factor is not active until a live code is confirmed.',
+        responses: { 200: json('Pending secret, provisioning URI and one-time recovery codes.') },
+        errors: [400, 401, 409, 429],
+      }),
+    },
+
+    '/auth/mfa/totp/confirm': {
+      post: operation('Auth', 'Confirm the pending authenticator with a live code', {
+        auth: 'member',
+        body: 'MfaTotpConfirmRequest',
+        responses: { 200: json('TOTP is confirmed; the account now requires a second factor at login.') },
+        errors: [400, 401, 409, 429],
+      }),
+    },
+
+    '/auth/mfa/passkey/options': {
+      post: operation('Auth', 'Create WebAuthn registration options', {
+        auth: 'member',
+        description:
+          'Options are bound to a single-use server-side challenge. The RP id and origin come from WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN.',
+        responses: { 200: json('challengeId plus PublicKeyCredentialCreationOptions.') },
+        errors: [401, 404, 409, 429],
+      }),
+    },
+
+    '/auth/mfa/passkey': {
+      post: operation('Auth', 'Verify a passkey attestation and store the credential', {
+        auth: 'member',
+        body: 'MfaPasskeyRegisterRequest',
+        responses: { 200: json('Passkey registered; the returned state includes the public passkey metadata.') },
+        errors: [400, 401, 429],
+      }),
+    },
+
+    '/auth/mfa/disable': {
+      post: operation('Auth', 'Disable second factors and delete their records', {
+        auth: 'member',
+        description:
+          'Requires the password. When TOTP is confirmed it also requires a live authenticator or recovery code, so a stolen session alone cannot remove the factor. Other sessions are revoked.',
+        body: 'MfaDisableRequest',
+        responses: { 200: json('MFA is disabled; other sessions are revoked.') },
+        errors: [400, 401, 404, 429],
+      }),
+    },
+
+    '/auth/mfa/verify': {
+      post: operation('Auth', 'Complete a password login with a TOTP or recovery code', {
+        auth: 'public',
+        description:
+          'The challenge id is issued only after a correct password. The challenge is single-use, expires after five minutes and is locked after five wrong attempts. Success creates the first session; failure never does.',
+        body: 'MfaCodeRequest',
+        responses: {
+          200: {
+            description: 'Session created only after the factor is verified.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { data: { $ref: '#/components/schemas/AuthSession' } },
+                },
+              },
+            },
+          },
+        },
+        errors: [400, 401, 429],
+      }),
+    },
+
+    '/auth/mfa/passkey/verify': {
+      post: operation('Auth', 'Complete a password login with a passkey', {
+        auth: 'public',
+        description:
+          'Verifies the assertion against the stored public key and counter, then consumes the single-use login challenge. No session exists before this succeeds.',
+        body: 'MfaPasskeyVerifyRequest',
+        responses: {
+          200: {
+            description: 'Session created only after the assertion is verified.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: { data: { $ref: '#/components/schemas/AuthSession' } },
+                },
+              },
+            },
+          },
+        },
+        errors: [400, 401, 429],
+      }),
+    },
+
     '/auth/login': {
       post: operation('Auth', 'Sign in with email and password', {
         auth: 'public',
@@ -102,7 +209,7 @@ export const authPaths = {
         responses: {
           200: {
             description:
-              'Access token and serialized member. The rotating refresh token is in the JSON body on the legacy path, or only in the HttpOnly Set-Cookie when AUTH_REFRESH_COOKIE=1.',
+              'Access token and serialized member. When the account has a confirmed factor this is instead { mfaRequired, challengeId, expiresAt, methods, passkey? } with no token, user or refresh cookie; call POST /auth/mfa/verify or POST /auth/mfa/passkey/verify. Otherwise the rotating refresh token is in the JSON body on the legacy path, or only in the HttpOnly Set-Cookie when AUTH_REFRESH_COOKIE=1.',
             content: {
               'application/json': {
                 schema: {

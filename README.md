@@ -170,7 +170,8 @@ passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 `MAIL_WEBHOOK_SECRET`, `REPORT_NOTIFICATION_EMAIL`, `EMAIL_WORKER`,
 `EMAIL_PREFERENCES_SECRET`, `EMAIL_COMPLAINT_RATE_ALERT`,
 `OPS_ALERT_WEBHOOK_URL`, `METRICS_TOKEN`, `MODERATOR_JWT_SECRET`,
-`MODERATOR_MFA_KEY`, `MODERATION_IP_ALLOWLIST`,
+`MODERATOR_MFA_KEY`, `MEMBER_MFA_KEY`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`,
+`WEBAUTHN_RP_NAME`, `MODERATION_IP_ALLOWLIST`,
 `MODERATION_TRUSTED_PROXY_IPS` and the moderator session/TTL/retention settings
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
@@ -261,6 +262,26 @@ reason, stores a durable moderation row and queues an alert when
 `PATCH /notifications/:id/read` and `POST /notifications/read-all` drive the in-app bell; lifecycle changes also emit
 Socket.IO `event_notification` and `event_changed`. `POST /webhooks/email` accepts generic, Postmark, Resend or SendGrid bounce/complaint shapes when
 `MAIL_WEBHOOK_SECRET` is configured.
+
+### Member two-factor authentication
+
+Members enroll TOTP plus ten one-time recovery codes; after that they may also
+register a passkey (WebAuthn) as an alternative second factor. `POST /auth/login` still checks the password first, but a confirmed
+factor returns only `{ mfaRequired, challengeId, expiresAt, methods, passkey? }`
+with no token, refresh cookie or member object; the session is created only by
+`POST /auth/mfa/verify` (TOTP/recovery) or `POST /auth/mfa/passkey/verify`
+(passkey). Challenges expire after five minutes, are single-use, lock after five
+wrong attempts, and the accepted TOTP step is recorded so a captured code cannot
+be replayed. Recovery codes are hashed and removed on use.
+
+Enrollment lives under `GET /auth/mfa`, `POST /auth/mfa/totp/start`,
+`POST /auth/mfa/totp/confirm`, `POST /auth/mfa/passkey/options`,
+`POST /auth/mfa/passkey` and `POST /auth/mfa/disable`; passkey registration
+requires a confirmed authenticator, and disable requires the password plus a
+live authenticator or recovery code. TOTP secrets are AES-GCM
+encrypted with `MEMBER_MFA_KEY` (fallback: `MODERATOR_MFA_KEY`). Passkeys verify
+against `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults: the hostname and origin
+of `PUBLIC_WEB_URL`), so both must name the real website in a split deployment.
 
 ### Moderator operations
 

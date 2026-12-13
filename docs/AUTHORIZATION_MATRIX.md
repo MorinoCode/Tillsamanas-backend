@@ -47,7 +47,15 @@ only executable change is the additional acceptance coverage in
 | --- | --- | --- | --- | --- |
 | GET | `/auth/capabilities` | Public | Derives transport and cookie attributes from the runtime flag; exposes no secrets or member data | n/a |
 | POST | `/auth/register` | Public | `authLimiter`; Zod validation; guidelines accepted at creation | safety |
-| POST | `/auth/login` | Public | `authLimiter`; bcrypt; new server-side session; suspended accounts refused | safety |
+| POST | `/auth/login` | Public | `authLimiter`; bcrypt; suspended accounts refused; a confirmed second factor returns a password-gated challenge and creates no session | safety |
+| POST | `/auth/mfa/verify` | Public challenge | `authLimiter`; challenge id exists only after the password; single-use, 5-minute TTL, 5 attempts; session created only after TOTP/recovery succeeds | safety |
+| POST | `/auth/mfa/passkey/verify` | Public challenge | `authLimiter`; WebAuthn assertion verified against the stored public key/counter, then the challenge is consumed; session only on success | safety |
+| GET | `/auth/mfa` | Member | `requireAuth`; returns public factor metadata only, never the secret, recovery hashes or public keys | safety |
+| POST | `/auth/mfa/totp/start` | Member | `requireAuth`; `securityLimiter`; pending secret encrypted with `MEMBER_MFA_KEY`, recovery codes returned once | safety |
+| POST | `/auth/mfa/totp/confirm` | Member | `requireAuth`; `securityLimiter`; a live TOTP confirms the pending row exactly once | safety |
+| POST | `/auth/mfa/passkey/options` | Member | `requireAuth`; `securityLimiter`; requires a confirmed authenticator; challenge bound to the caller and RP id/origin; max 10 passkeys | safety |
+| POST | `/auth/mfa/passkey` | Member | `requireAuth`; `securityLimiter`; attestation verified server-side; duplicate credential ids rejected | safety |
+| POST | `/auth/mfa/disable` | Member | `requireAuth`; `securityLimiter`; password + live TOTP/recovery when TOTP is confirmed; deletes factor rows and revokes other sessions | safety |
 | POST | `/auth/forgot-password` | Public | `emailLimiter`; same response for known and unknown addresses | e2e |
 | POST | `/auth/reset-password` | Public capability | `authLimiter`; one-time token | e2e |
 | POST | `/auth/verify-email` | Public capability | `authLimiter`; one-time token | e2e |
