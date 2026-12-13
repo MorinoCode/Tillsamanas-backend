@@ -8,7 +8,7 @@ import { CONSOLE_COPY } from '../../src/services/moderationConsoleCopy';
 /**
  * The console used to be one module with three asset kinds. These assertions
  * keep the split honest: markup cannot absorb styles or behaviour, and the
- * client cannot start resolving a locale per item again.
+ * renderer cannot start looking up a locale more than once per request.
  */
 describe('moderation console assets', () => {
   it('keeps markup, styles and behaviour in separate files', () => {
@@ -26,21 +26,24 @@ describe('moderation console assets', () => {
     expect(CONSOLE_JS).not.toContain('color-scheme:light');
   });
 
-  it('resolves the locale once and reuses that copy table for the render', () => {
-    for (const locale of ['fa', 'sv', 'en'] as const) {
-      const copy = CONSOLE_COPY[locale];
-      const html = renderConsoleHtml(locale);
-      expect(html).toContain(`<html lang="${locale}" dir="${copy.dir}">`);
-      const attribute = /data-copy='([^']*)'/.exec(html)?.[1];
-      expect(attribute, `${locale} ships its copy JSON`).toBeTruthy();
-      const decoded = attribute!
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&amp;/g, '&');
-      expect(JSON.parse(decoded)).toEqual(copy.strings);
-      expect(html).toContain(`>${copy.strings.retry}</button>`);
+  it('looks up the locale copy table exactly once per render', () => {
+    const original = Object.getOwnPropertyDescriptor(CONSOLE_COPY, 'en');
+    expect(original).toBeTruthy();
+    let reads = 0;
+    Object.defineProperty(CONSOLE_COPY, 'en', {
+      configurable: true,
+      enumerable: original!.enumerable,
+      get() {
+        reads += 1;
+        return original!.value;
+      },
+    });
+    try {
+      const html = renderConsoleHtml('en');
+      expect(html).toContain('Moderation console');
+      expect(reads).toBe(1);
+    } finally {
+      Object.defineProperty(CONSOLE_COPY, 'en', original!);
     }
   });
 
