@@ -22,19 +22,17 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { KeyObject } from 'node:crypto';
-import {
-  createHash,
-  generateKeyPairSync,
-  randomBytes,
-  sign,
-} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { createApp } from '../../src/app';
 import { config } from '../../src/config';
 import { prisma } from '../../src/db/prisma';
 import { deleteTestUsers } from '../cleanup-test-users';
-import { createEnrollment, totpCode } from '../../src/services/moderatorMfa';
+import {
+  assertionResponse,
+  createSoftwarePasskey,
+  registrationResponse,
+} from './support/softwareWebauthn';
+import { createEnrollment, hashRecoveryCodes, totpCode } from '../../src/services/moderatorMfa';
 import {
   KNOWN_DEVICE_TTL_MS,
   pruneKnownDevices,
@@ -109,164 +107,6 @@ let transactionGate: Promise<void> | null = null;
   }
   return (originalTransaction as (...a: any[]) => any)(...args);
 };
-
-// --- WebAuthn software authenticator -----------------------------------
-// The passkey proof must go through the real library, so this builds a
-// spec-shaped "none" attestation and an ES256 assertion with a local key.
-const rpIdHash = createHash('sha256').update(config.webauthn.rpId).digest();
-
-function cborHead(major: number, length: number): Buffer {
-  if (length < 24) return Buffer.from([(major << 5) | length]);
-  if (length < 256) return Buffer.from([(major << 5) | 24, length]);
-  if (length < 65536) {
-    const head = Buffer.alloc(3);
-    head[0] = (major << 5) | 25;
-    head.writeUInt16BE(length, 1);
-    return head;
-  }
-  const head = Buffer.alloc(5);
-  head[0] = (major << 5) | 26;
-  head.writeUInt32BE(length, 1);
-  return head;
-}
-
-function cbor(value: unknown): Buffer {
-  if (Buffer.isBuffer(value)) {
-    return Buffer.concat([cborHead(2, value.length), value]);
-  }
-  if (typeof value === 'string') {
-    const bytes = Buffer.from(value, 'utf8');
-    return Buffer.concat([cborHead(3, bytes.length), bytes]);
-  }
-  if (typeof value === 'number' && Number.isInteger(value)) {
-    return value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value);
-  }
-  if (value instanceof Map) {
-    const parts = [cborHead(5, value.size)];
-    for (const [key, item] of value) parts.push(cbor(key), cbor(item));
-    return Buffer.concat(parts);
-  }
-  throw new Error(`unsupported CBOR value: ${String(value)}`);
-}
-
-function base64url(value: Buffer): string {
-  return value.toString('base64url');
-}
-
-interface SoftwarePasskey {
-  id: string;
-  privateKey: KeyObject;
-  x: Buffer;
-  y: Buffer;
-}
-
-function createSoftwarePasskey(): SoftwarePasskey {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', {
-    namedCurve: 'P-256',
-  });
-  const jwk = publicKey.export({ format: 'jwk' }) as {
-    x: string;
-    y: string;
-  };
-  return {
-    id: base64url(randomBytes(16)),
-    privateKey,
-    x: Buffer.from(jwk.x, 'base64url'),
-    y: Buffer.from(jwk.y, 'base64url'),
-  };
-}
-
-function registrationResponse(
-  passkey: SoftwarePasskey,
-  challenge: string
-): Record<string, unknown> {
-  const coseKey = cbor(
-    new Map<number, unknown>([
-      [1, 2],
-      [3, -7],
-      [-1, 1],
-      [-2, passkey.x],
-      [-3, passkey.y],
-    ])
-  );
-  const credentialId = Buffer.from(passkey.id, 'base64url');
-  const authData = Buffer.concat([
-    rpIdHash,
-    Buffer.from([0x45]), // user present + user verified + attested credential
-    Buffer.from([0, 0, 0, 0]),
-    Buffer.alloc(16), // AAGUID
-    Buffer.from([(credentialId.length >> 8) & 0xff, credentialId.length & 0xff]),
-    credentialId,
-    coseKey,
-  ]);
-  const attestationObject = cbor(
-    new Map<string, unknown>([
-      ['fmt', 'none'],
-      ['attStmt', new Map()],
-      ['authData', authData],
-    ])
-  );
-  const clientData = Buffer.from(
-    JSON.stringify({
-      type: 'webauthn.create',
-      challenge,
-      origin: config.webauthn.origin,
-      crossOrigin: false,
-    })
-  );
-  return {
-    id: passkey.id,
-    rawId: passkey.id,
-    type: 'public-key',
-    clientExtensionResults: {},
-    response: {
-      clientDataJSON: base64url(clientData),
-      attestationObject: base64url(attestationObject),
-      transports: ['internal'],
-    },
-  };
-}
-
-function assertionResponse(
-  passkey: SoftwarePasskey,
-  challenge: string,
-  counter: number
-): Record<string, unknown> {
-  const clientData = Buffer.from(
-    JSON.stringify({
-      type: 'webauthn.get',
-      challenge,
-      origin: config.webauthn.origin,
-      crossOrigin: false,
-    })
-  );
-  const authData = Buffer.concat([
-    rpIdHash,
-    Buffer.from([0x05]), // user present + user verified
-    Buffer.from([
-      (counter >> 24) & 0xff,
-      (counter >> 16) & 0xff,
-      (counter >> 8) & 0xff,
-      counter & 0xff,
-    ]),
-  ]);
-  const signed = Buffer.concat([
-    authData,
-    createHash('sha256').update(clientData).digest(),
-  ]);
-  return {
-    id: passkey.id,
-    rawId: passkey.id,
-    type: 'public-key',
-    clientExtensionResults: {},
-    response: {
-      clientDataJSON: base64url(clientData),
-      authenticatorData: base64url(authData),
-      signature: base64url(sign('sha256', signed, passkey.privateKey)),
-      userHandle: null,
-    },
-  };
-}
 
 function sleepUntilNextTotpStep(): Promise<void> {
   const now = Date.now();
@@ -876,9 +716,12 @@ async function run(): Promise<void> {
 
   // --- member MFA: enrollment, challenge gate, replay, lockout, recovery ---
   const m = await register(M_EMAIL, 'device-mfa-0001');
+  // Count every row, not only live sessions: a created-then-revoked session
+  // would still be a session the login path must never create.
   const sessionsBeforeFactor = await prisma.session.count({
-    where: { userId: m.id, revokedAt: null },
+    where: { userId: m.id },
   });
+  const webauthn = { rpId: config.webauthn.rpId, origin: config.webauthn.origin };
   const statusOff = await call('/auth/mfa', { token: m.token });
   equal(statusOff.status, 200, 'a member can read MFA status');
   equal(statusOff.json.data.enabled, false, 'a fresh member has no MFA factor');
@@ -890,6 +733,7 @@ async function run(): Promise<void> {
   equal(started.status, 200, 'TOTP enrollment starts for the member');
   const mfaSecret = started.json.data.secret as string;
   const recoveryCodes = started.json.data.recoveryCodes as string[];
+  const expectedHashes = hashRecoveryCodes(recoveryCodes, config.memberMfaKey);
   equal(recoveryCodes.length, 10, 'TOTP enrollment returns ten recovery codes');
   ok(
     String(started.json.data.uri).startsWith('otpauth://totp/'),
@@ -905,6 +749,15 @@ async function run(): Promise<void> {
     'the TOTP secret is encrypted at rest, not stored as plaintext'
   );
   equal(storedMfa.totpConfirmedAt, null, 'the factor stays inactive before confirmation');
+  equal(
+    storedMfa.recoveryCodeHashes.join(','),
+    expectedHashes.join(','),
+    'stored recovery codes are keyed hashes in enrollment order'
+  );
+  ok(
+    storedMfa.recoveryCodeHashes.every((hash) => !recoveryCodes.includes(hash)),
+    'no plaintext recovery code is stored'
+  );
 
   const badConfirm = await call('/auth/mfa/totp/confirm', {
     method: 'POST',
@@ -932,7 +785,7 @@ async function run(): Promise<void> {
   equal(gated.json.data.user, undefined, 'the challenge response carries no user object');
   equal(gated.headers['set-cookie'], undefined, 'the challenge response sets no refresh cookie');
   equal(
-    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    await prisma.session.count({ where: { userId: m.id } }),
     sessionsBeforeFactor,
     'no session row exists before the second factor'
   );
@@ -948,7 +801,7 @@ async function run(): Promise<void> {
   equal(wrongFactor.status, 401, 'a wrong second-factor code is rejected');
   equal(wrongFactor.json.code, 'MFA_INVALID', 'a wrong code returns the documented code');
   equal(
-    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    await prisma.session.count({ where: { userId: m.id } }),
     sessionsBeforeFactor,
     'a wrong code still creates no session'
   );
@@ -965,7 +818,7 @@ async function run(): Promise<void> {
   );
   equal(verified.json.data.user.email, M_EMAIL, 'the verified session belongs to the member');
   equal(
-    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    await prisma.session.count({ where: { userId: m.id } }),
     sessionsBeforeFactor + 1,
     'successful verification creates exactly one session'
   );
@@ -979,7 +832,7 @@ async function run(): Promise<void> {
   equal(replayed.status, 401, 'an already-used TOTP step is rejected');
   equal(replayed.json.code, 'MFA_INVALID', 'the replay returns the documented code');
   equal(
-    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    await prisma.session.count({ where: { userId: m.id } }),
     sessionsBeforeFactor + 1,
     'the replayed code creates no additional session'
   );
@@ -1034,10 +887,14 @@ async function run(): Promise<void> {
     body: { challengeId: recoveryChallengeId, code: recoveryCodes[0] },
   });
   equal(recoveryUsed.status, 200, 'a recovery code completes the login');
+  const hashesAfterRecovery = (
+    await prisma.memberMfa.findUniqueOrThrow({ where: { userId: m.id } })
+  ).recoveryCodeHashes;
+  equal(hashesAfterRecovery.length, 9, 'using a recovery code removes exactly one hash');
   equal(
-    (await prisma.memberMfa.findUniqueOrThrow({ where: { userId: m.id } })).recoveryCodeHashes.length,
-    9,
-    'using a recovery code removes exactly one hash'
+    hashesAfterRecovery.join(','),
+    expectedHashes.slice(1).join(','),
+    'the consumed hash is the one that was used, in enrollment order'
   );
   const reuseChallenge = await login(M_EMAIL, PASSWORD, 'device-mfa-0003');
   const reused = await call('/auth/mfa/verify', {
@@ -1053,23 +910,53 @@ async function run(): Promise<void> {
     token: m.token,
   });
   equal(registration.status, 200, 'passkey registration options are issued');
-  const passkey = createSoftwarePasskey();
-  const registered = await call('/auth/mfa/passkey', {
-    method: 'POST',
-    token: m.token,
-    body: {
-      challengeId: registration.json.data.challengeId,
-      response: registrationResponse(passkey, registration.json.data.options.challenge),
-      name: 'E2E laptop',
-    },
+  const passkeyA = createSoftwarePasskey();
+  const passkeyB = createSoftwarePasskey();
+  const registrationChallengeId = registration.json.data.challengeId as string;
+  const registrationChallenge = registration.json.data.options.challenge as string;
+  // Two valid attestations race for one challenge. The claim in the service
+  // must let exactly one write a credential, even though both verify.
+  const [attemptA, attemptB] = await Promise.all([
+    call('/auth/mfa/passkey', {
+      method: 'POST',
+      token: m.token,
+      body: {
+        challengeId: registrationChallengeId,
+        response: registrationResponse(passkeyA, registrationChallenge, webauthn),
+        name: 'E2E laptop A',
+      },
+    }),
+    call('/auth/mfa/passkey', {
+      method: 'POST',
+      token: m.token,
+      body: {
+        challengeId: registrationChallengeId,
+        response: registrationResponse(passkeyB, registrationChallenge, webauthn),
+        name: 'E2E laptop B',
+      },
+    }),
+  ]);
+  const registrationStatuses = [attemptA.status, attemptB.status].sort((a, b) => a - b);
+  equal(
+    registrationStatuses.join(','),
+    '200,400',
+    'two concurrent registrations for one challenge produce one success and one rejection'
+  );
+  const passkey = attemptA.status === 200 ? passkeyA : passkeyB;
+  const losingAttempt = attemptA.status === 200 ? attemptB : attemptA;
+  equal(losingAttempt.json.code, 'PASSKEY_REJECTED', 'the losing registration returns the documented code');
+  const storedCredentials = await prisma.webAuthnCredential.findMany({
+    where: { userId: m.id },
   });
-  equal(registered.status, 200, 'the real WebAuthn registration response is accepted');
-  equal(registered.json.data.passkeys.length, 1, 'the passkey is listed on the account');
-  const storedCredential = await prisma.webAuthnCredential.findUniqueOrThrow({
-    where: { id: passkey.id },
-  });
-  ok(storedCredential.publicKey.length > 0, 'the credential public key is stored');
-  equal(Number(storedCredential.counter), 0, 'a fresh credential starts at counter zero');
+  equal(storedCredentials.length, 1, 'one challenge can create at most one passkey');
+  equal(storedCredentials[0].id, passkey.id, 'the stored passkey belongs to the winning response');
+  equal(
+    storedCredentials[0].name,
+    attemptA.status === 200 ? 'E2E laptop A' : 'E2E laptop B',
+    'the stored passkey name comes from the winning request'
+  );
+  ok(storedCredentials[0].publicKey.length > 0, 'the credential public key is stored');
+  equal(Number(storedCredentials[0].counter), 0, 'a fresh credential starts at counter zero');
 
   const passkeyLogin = await login(M_EMAIL, PASSWORD, 'device-mfa-0004');
   equal(passkeyLogin.json.data.mfaRequired, true, 'passkey login still starts with a challenge');
@@ -1085,7 +972,8 @@ async function run(): Promise<void> {
       response: assertionResponse(
         passkey,
         passkeyLogin.json.data.passkey.options.challenge,
-        1
+        1,
+        webauthn
       ),
     },
   });
@@ -1152,9 +1040,14 @@ async function run(): Promise<void> {
     'pending member MFA challenges are deleted'
   );
   equal(
-    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
-    1,
-    'disable revokes every other session'
+    (await call('/users/me', { token: passkeyVerified.json.data.token })).status,
+    200,
+    'disable keeps the caller session alive'
+  );
+  equal(
+    (await call('/users/me', { token: secondVerified.json.data.token })).status,
+    401,
+    'disable revokes the other session token, not a different one'
   );
   const afterDisable = await login(M_EMAIL, PASSWORD, 'device-mfa-0006');
   equal(afterDisable.status, 200, 'password login works after MFA is disabled');
