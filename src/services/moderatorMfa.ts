@@ -114,27 +114,30 @@ export function provisioningUri(email: string, secret: string): string {
   return `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD_SECONDS}`;
 }
 
-function encryptionKey(): Buffer {
-  return createHash('sha256').update(config.moderatorMfaKey).digest();
+function encryptionKey(key: string = config.moderatorMfaKey): Buffer {
+  return createHash('sha256').update(key).digest();
 }
 
-/** AES-256-GCM, versioned so a future key rotation can identify old payloads. */
-export function encryptTotpSecret(secret: string): string {
+/**
+ * AES-256-GCM, versioned so a future key rotation can identify old payloads.
+ * Member MFA passes its own key; the default keeps the moderator contract.
+ */
+export function encryptTotpSecret(secret: string, key?: string): string {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv);
+  const cipher = createCipheriv('aes-256-gcm', encryptionKey(key), iv);
   const ciphertext = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
 }
 
-export function decryptTotpSecret(encrypted: string): string {
+export function decryptTotpSecret(encrypted: string, key?: string): string {
   const [version, ivRaw, tagRaw, cipherRaw] = encrypted.split(':');
   if (version !== 'v1' || !ivRaw || !tagRaw || !cipherRaw) {
     throw new Error('Invalid TOTP secret ciphertext');
   }
   const decipher = createDecipheriv(
     'aes-256-gcm',
-    encryptionKey(),
+    encryptionKey(key),
     Buffer.from(ivRaw, 'base64url')
   );
   decipher.setAuthTag(Buffer.from(tagRaw, 'base64url'));
@@ -161,18 +164,18 @@ export function normalizeRecoveryCode(code: string): string {
  * application key is enough for one-way storage; unlike a password, there is no
  * low-entropy guess space to make bcrypt necessary.
  */
-export function hashRecoveryCode(code: string): string {
-  return createHmac('sha256', encryptionKey())
+export function hashRecoveryCode(code: string, key?: string): string {
+  return createHmac('sha256', encryptionKey(key))
     .update(normalizeRecoveryCode(code))
     .digest('hex');
 }
 
-export function hashRecoveryCodes(codes: string[]): string[] {
-  return codes.map(hashRecoveryCode);
+export function hashRecoveryCodes(codes: string[], key?: string): string[] {
+  return codes.map((code) => hashRecoveryCode(code, key));
 }
 
-export function matchesRecoveryCode(code: string, hashes: string[]): number {
-  const normalized = hashRecoveryCode(code);
+export function matchesRecoveryCode(code: string, hashes: string[], key?: string): number {
+  const normalized = hashRecoveryCode(code, key);
   const supplied = Buffer.from(normalized, 'hex');
   for (let index = 0; index < hashes.length; index += 1) {
     const stored = Buffer.from(hashes[index], 'hex');
@@ -191,14 +194,14 @@ export interface ModeratorEnrollment {
   uri: string;
 }
 
-export function createEnrollment(email: string): ModeratorEnrollment {
+export function createEnrollment(email: string, key?: string): ModeratorEnrollment {
   const secret = generateTotpSecret();
   const recoveryCodes = generateRecoveryCodes();
   return {
     secret,
-    encryptedSecret: encryptTotpSecret(secret),
+    encryptedSecret: encryptTotpSecret(secret, key),
     recoveryCodes,
-    recoveryCodeHashes: hashRecoveryCodes(recoveryCodes),
+    recoveryCodeHashes: hashRecoveryCodes(recoveryCodes, key),
     uri: provisioningUri(email, secret),
   };
 }

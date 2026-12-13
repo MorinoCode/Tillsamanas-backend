@@ -17,6 +17,7 @@ import { touchKnownDevice } from '../../services/devices';
 import { confirmEmailChange } from '../../services/emailChange';
 import { recordSecurityEvent } from '../../services/securityAudit';
 import { consumeAuthToken, issueAuthToken } from '../../services/authTokens';
+import { startMemberLogin } from '../../services/memberMfa';
 import { hashAuthToken } from '../../services/authTokens';
 import {
   recordAuthCsrfRejected,
@@ -333,6 +334,25 @@ export const AuthController = {
           success: false,
           code: 'ACCOUNT_SUSPENDED',
           message: 'This account is suspended. Contact the safety team if you believe this is a mistake.',
+        });
+      }
+
+      // A confirmed factor stops here. The challenge exists only after this
+      // password check; no session, token or refresh cookie is created until
+      // one factor is verified and the single-use challenge is consumed.
+      const startedMfa = await startMemberLogin(user.id);
+      if (startedMfa) {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).json({
+          success: true,
+          message: 'Second factor required',
+          data: {
+            mfaRequired: true,
+            challengeId: startedMfa.challengeId,
+            expiresAt: startedMfa.expiresAt.toISOString(),
+            methods: startedMfa.methods,
+            ...(startedMfa.passkey ? { passkey: startedMfa.passkey } : {}),
+          },
         });
       }
 

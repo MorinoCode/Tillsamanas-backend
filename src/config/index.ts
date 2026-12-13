@@ -43,6 +43,23 @@ const moderatorJwtSecret =
 const moderatorMfaKey =
   process.env.MODERATOR_MFA_KEY?.trim() ||
   (isProduction ? '' : 'dev-only-moderator-mfa-key-never-use-in-production');
+// Member factors get their own key when configured, so rotating one principal's
+// key does not invalidate the other's enrollments. The moderator key is the
+// documented fallback: production already refuses to boot without it.
+const memberMfaKey = process.env.MEMBER_MFA_KEY?.trim() || moderatorMfaKey;
+// WebAuthn binds a credential to one relying-party id and origin. Both default
+// to the public website so a local or single-domain deployment needs no new
+// variables; a split web/API deployment sets them explicitly.
+const publicWebOrigin = (() => {
+  try {
+    return new URL(publicWebUrl).origin;
+  } catch {
+    return 'http://localhost:3344';
+  }
+})();
+const webauthnRpId = process.env.WEBAUTHN_RP_ID?.trim() || new URL(publicWebOrigin).hostname;
+const webauthnOrigin = process.env.WEBAUTHN_ORIGIN?.trim() || publicWebOrigin;
+const webauthnRpName = process.env.WEBAUTHN_RP_NAME?.trim() || 'Tillsamanas';
 const moderationIpAllowlist = (process.env.MODERATION_IP_ALLOWLIST || '')
   .split(',')
   .map((ip) => ip.trim())
@@ -239,6 +256,11 @@ if (isProduction && moderatorMfaKey.length < 32) {
     'MODERATOR_MFA_KEY (at least 32 characters) is required in production to encrypt TOTP secrets at rest.'
   );
 }
+if (isProduction && memberMfaKey.length < 32) {
+  throw new Error(
+    'MEMBER_MFA_KEY (at least 32 characters) is required in production to encrypt member TOTP secrets at rest.'
+  );
+}
 if (
   isProduction &&
   moderationIpAllowlist.length > 0 &&
@@ -420,6 +442,12 @@ export const config = {
   emailWorker,
   moderatorJwtSecret,
   moderatorMfaKey,
+  memberMfaKey,
+  webauthn: {
+    rpId: webauthnRpId,
+    origin: webauthnOrigin,
+    rpName: webauthnRpName,
+  },
   moderationIpAllowlist,
   moderationTrustedProxyIps,
   moderatorSessionIdleMinutes,
