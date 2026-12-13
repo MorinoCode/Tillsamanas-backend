@@ -197,8 +197,8 @@ checks in a second process with `RATE_LIMITS_DISABLED=0`, including:
 * two concurrent registrations for one challenge produce exactly one credential
   and one rejection, so a challenge cannot be spent twice;
 * disable requires the password plus a live factor, deletes the TOTP row,
-  passkey rows and pending challenges, keeps the caller token and revokes the
-  other session token;
+  passkey rows and pending challenges, keeps the caller token, revokes the
+  other session token and leaves exactly one active session;
 * the security audit contains the expected events and its retention prune
 removes exactly the old row;
 * the email-change prune removes exactly the expired row and keeps a fresh one;

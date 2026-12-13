@@ -1054,6 +1054,11 @@ async function run(): Promise<void> {
     401,
     'disable revokes the other session token, not a different one'
   );
+  equal(
+    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    1,
+    'disable leaves exactly one active session as a secondary count check'
+  );
   const afterDisable = await login(M_EMAIL, PASSWORD, 'device-mfa-0006');
   equal(afterDisable.status, 200, 'password login works after MFA is disabled');
   ok(
