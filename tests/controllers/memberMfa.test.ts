@@ -340,7 +340,7 @@ describe('member MFA', () => {
       })
     );
     expect(prismaMock.webAuthnCredential.updateMany).toHaveBeenCalledWith({
-      where: { id: 'cred1', userId: 'u1' },
+      where: { id: 'cred1', userId: 'u1', counter: { lt: 4n } },
       data: { counter: 4n, lastUsedAt: expect.any(Date) },
     });
     expect(prismaMock.session.create).toHaveBeenCalled();
@@ -389,6 +389,15 @@ describe('member MFA', () => {
       .post('/api/v1/auth/mfa/passkey/verify')
       .send({ challengeId: 'c1', response: { id: 'cred1' } });
     expect(replayed.status).toBe(401);
+    expect(prismaMock.session.create).not.toHaveBeenCalled();
+
+    prismaMock.memberMfaChallenge.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.webAuthnCredential.updateMany.mockResolvedValue({ count: 0 });
+    const staleCounter = await request(app)
+      .post('/api/v1/auth/mfa/passkey/verify')
+      .send({ challengeId: 'c1', response: { id: 'cred1' } });
+    expect(staleCounter.status).toBe(401);
+    expect(staleCounter.body.code).toBe('MFA_INVALID');
     expect(prismaMock.session.create).not.toHaveBeenCalled();
   });
 
@@ -577,6 +586,34 @@ describe('member MFA', () => {
     });
   });
 
+  it('does not write a credential when another request spent the challenge', async () => {
+    const token = loginAs();
+    prismaMock.memberMfaChallenge.findUnique.mockResolvedValue(
+      challenge({ purpose: 'ENROLL_PASSKEY' })
+    );
+    webauthn.verifyRegistrationResponse.mockResolvedValue({
+      verified: true,
+      registrationInfo: {
+        credential: {
+          id: 'cred1',
+          publicKey: new Uint8Array([1]),
+          counter: 0,
+          transports: [],
+        },
+        credentialDeviceType: 'singleDevice',
+        credentialBackedUp: false,
+      },
+    });
+    prismaMock.memberMfaChallenge.updateMany.mockResolvedValue({ count: 0 });
+    const res = await request(app)
+      .post('/api/v1/auth/mfa/passkey')
+      .set(authHeader(token))
+      .send({ challengeId: 'c1', response: { id: 'cred1' } });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('PASSKEY_REJECTED');
+    expect(prismaMock.webAuthnCredential.create).not.toHaveBeenCalled();
+  });
+
   it('rejects registration when the challenge is not the member\u2019s, verification fails or the credential exists', async () => {
     const token = loginAs();
     prismaMock.memberMfaChallenge.findUnique.mockResolvedValueOnce(null);
@@ -598,6 +635,14 @@ describe('member MFA', () => {
     prismaMock.memberMfaChallenge.findUnique.mockResolvedValue(
       challenge({ purpose: 'ENROLL_PASSKEY' })
     );
+    webauthn.verifyRegistrationResponse.mockRejectedValueOnce(new Error('bad attestation'));
+    const threw = await request(app)
+      .post('/api/v1/auth/mfa/passkey')
+      .set(authHeader(token))
+      .send({ challengeId: 'c1', response: { id: 'cred1' } });
+    expect(threw.status).toBe(400);
+    expect(threw.body.code).toBe('PASSKEY_REJECTED');
+
     webauthn.verifyRegistrationResponse.mockResolvedValue({ verified: false });
     const unverified = await request(app)
       .post('/api/v1/auth/mfa/passkey')

@@ -375,11 +375,7 @@ export const MemberMfaController = {
         });
       }
 
-      const challenge = await findUsableMemberMfaChallenge(challengeId, 'LOGIN');
-      if (!challenge || !(await consumeMemberMfaChallenge(challenge.id, 'LOGIN'))) {
-        return invalidChallenge(res);
-      }
-      return completeMemberLogin(req, res, challenge.userId, 'passkey');
+      return completeMemberLogin(req, res, result.userId, 'passkey');
     } catch (err) {
       next(err);
     }

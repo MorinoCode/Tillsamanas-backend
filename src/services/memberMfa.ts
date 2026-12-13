@@ -362,7 +362,14 @@ export async function finishPasskeyRegistration(input: {
     return { status: 'failed' };
   }
 
-  let credentialId: string | null = null;
+  let registration: {
+    id: string;
+    publicKey: Uint8Array;
+    counter: number;
+    transports: string[];
+    deviceType: string;
+    backedUp: boolean;
+  } | null = null;
   try {
     const result = await verifyRegistrationResponse({
       response: input.response,
@@ -374,31 +381,47 @@ export async function finishPasskeyRegistration(input: {
     if (result.verified) {
       const { credential, credentialDeviceType, credentialBackedUp } =
         result.registrationInfo;
-      credentialId = credential.id;
-      await prisma.webAuthnCredential.create({
-        data: {
-          id: credential.id,
-          userId: input.userId,
-          publicKey: Buffer.from(credential.publicKey),
-          counter: BigInt(credential.counter),
-          transports: credential.transports ?? [],
-          deviceType: credentialDeviceType,
-          backedUp: credentialBackedUp,
-          name: input.name,
-        },
-      });
+      registration = {
+        id: credential.id,
+        publicKey: credential.publicKey,
+        counter: credential.counter,
+        transports: credential.transports ?? [],
+        deviceType: credentialDeviceType,
+        backedUp: credentialBackedUp,
+      };
     }
   } catch (error) {
     console.error('[mfa] passkey registration was rejected:', (error as Error).message);
-    credentialId = null;
   }
 
-  if (!credentialId) {
+  if (!registration) {
     await recordMemberMfaChallengeFailure(challenge.id);
     return { status: 'failed' };
   }
-  await consumeMemberMfaChallenge(challenge.id, 'ENROLL_PASSKEY');
-  return { status: 'registered', credentialId };
+  // Claim the challenge before writing the credential. Two requests holding
+  // the same attestation challenge must not both create a passkey; the
+  // conditional update is the single owner of that decision.
+  if (!(await consumeMemberMfaChallenge(challenge.id, 'ENROLL_PASSKEY'))) {
+    return { status: 'failed' };
+  }
+  try {
+    await prisma.webAuthnCredential.create({
+      data: {
+        id: registration.id,
+        userId: input.userId,
+        publicKey: Buffer.from(registration.publicKey),
+        counter: BigInt(registration.counter),
+        transports: registration.transports,
+        deviceType: registration.deviceType,
+        backedUp: registration.backedUp,
+        name: input.name,
+      },
+    });
+  } catch (error) {
+    console.error('[mfa] passkey could not be stored:', (error as Error).message);
+    return { status: 'failed' };
+  }
+  return { status: 'registered', credentialId: registration.id };
 }
 
 export type PasskeyLoginResult =
@@ -447,10 +470,21 @@ export async function finishMemberPasskeyLogin(input: {
       await recordMemberMfaChallengeFailure(challenge.id);
       return { status: 'failed', userId: challenge.userId };
     }
-    await prisma.webAuthnCredential.updateMany({
-      where: { id: credential.id, userId: challenge.userId },
+    // The service owns the single-use claim: verify first, then spend the
+    // challenge, then advance the counter. A concurrent assertion holding the
+    // same challenge cannot also create a session.
+    if (!(await consumeMemberMfaChallenge(challenge.id, 'LOGIN'))) {
+      return { status: 'challenge_invalid' };
+    }
+    const advanced = await prisma.webAuthnCredential.updateMany({
+      where: {
+        id: credential.id,
+        userId: challenge.userId,
+        counter: { lt: BigInt(result.authenticationInfo.newCounter) },
+      },
       data: { counter: BigInt(result.authenticationInfo.newCounter), lastUsedAt: new Date() },
     });
+    if (advanced.count !== 1) return { status: 'failed', userId: challenge.userId };
     return {
       status: 'verified',
       newCounter: result.authenticationInfo.newCounter,
