@@ -1,3 +1,5 @@
+# Nightly DB-backed integration coverage: security, mail, two-account, safety,
+# two-replica delivery and disaster recovery.
 name: Nightly integration suites
 
 on:
@@ -42,6 +44,38 @@ jobs:
       - run: npx prisma generate
       - name: Run mail integration tests
         run: npm run test:mail
+
+  account-safety:
+    name: Two-account and safety integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - name: Run two-account and safety acceptance suites
+        run: npm run test:account-safety
+
+  two-replica:
+    name: Two-replica integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - name: Run two-replica delivery gate and negative control
+        run: npm run test:two-replica
+        env:
+          CI_LOG: '0'
 
   dr:
     name: Disaster-recovery integration

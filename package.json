@@ -15,6 +15,7 @@
     "db:studio": "prisma studio",
     "test:e2e": "tsx scripts/e2e/two-account-flow.ts",
     "test:safety": "tsx scripts/e2e/safety-access.ts",
+    "test:account-safety": "bash scripts/e2e/run-account-safety-tests.sh",
     "test:e2e:security": "bash scripts/e2e/run-security-tests.sh",
     "test:mail": "bash scripts/e2e/run-mail-tests.sh",
     "test:two-replica": "bash test/two-replica/run.sh",
