@@ -163,7 +163,7 @@ npm run test:e2e:security
 
 The wrapper starts a disposable PostgreSQL (`tillsamanas_security_test`), applies
 every migration, boots the real Express app in-process and uses `MAIL_TRANSPORT=file`.
-It proves 128 checks in the main process plus 3 limiter checks in a second process
+It proves 203 checks in the main process plus 3 limiter checks in a second process
 with `RATE_LIMITS_DISABLED=0`, including:
 
 * change-password keeps the current session and revokes the other two;
@@ -176,6 +176,19 @@ with `RATE_LIMITS_DISABLED=0`, including:
 * a device outside the retention window is pruned and its return alerts again;
 * member/moderation route isolation: no-auth member is 401, member token on
   moderation is 401, and the moderator MFA/session flow still returns 200;
+* member MFA enrollment: the TOTP secret is encrypted at rest, a wrong code does
+  not confirm, a live code activates the factor, and ten recovery codes exist;
+* factor-gated login: the challenge response has no token, refresh token,
+  cookie or user object, and the active session count does not change;
+* a wrong second-factor code is rejected without a session; a live TOTP code
+  creates exactly one session; the same accepted step cannot be replayed;
+* five wrong attempts lock the challenge, and a correct code cannot revive it;
+* a recovery code signs in once, its hash is removed, and reuse is rejected;
+* a software authenticator registers a real passkey, the production WebAuthn
+  library verifies a real ES256 assertion, the counter advances, and the login
+  session is created only after the assertion;
+* disable requires the password plus a live factor, deletes the TOTP row,
+  passkey rows and pending challenges, and revokes every other session;
 * the security audit contains the expected events and its retention prune
 removes exactly the old row;
 * the email-change prune removes exactly the expired row and keeps a fresh one;
@@ -192,23 +205,27 @@ exactly that row;
 * the link sent by the backend is `/auth/email-change?token=…`, and the website
   route renders a page that posts the token and shows pending/changed/invalid.
 
-Mutation controls used during acceptance (each fails and is then restored):
-revoking the current session in password change, completing an email change
-after one side, ignoring `userId` in session revocation, disabling the
-new-device alert, lowercasing the stored old address, keeping pending links
-after password change, setting the limiter to 100/hour, making the prune a
-no-op, removing the reset cleanup, disabling the taken-address P2002 branch, and
-reverting the final claim to a non-idempotent delete. The repair was re-run to
-green after each restore; the last three controls were applied to the 128-check
-suite and failed at checks 105, 113, and 124 respectively, then the restored
-suite passed 128/128 + 3 limiter checks.
+Mutation controls used during the earlier account-security acceptance (each
+fails and is then restored): revoking the current session in password change,
+completing an email change after one side, ignoring `userId` in session
+revocation, disabling the new-device alert, lowercasing the stored old address,
+keeping pending links after password change, setting the limiter to 100/hour,
+making the prune a no-op, removing the reset cleanup, disabling the
+taken-address P2002 branch, and reverting the final claim to a non-idempotent
+delete. The last three controls were applied to the then-current 128-check suite
+and failed at checks 105, 113, and 124. The member MFA checks are new deterministic
+HTTP assertions against the same disposable database; they are not a claim that
+every MFA branch was mutation-tested.
 
 ## Limits
 
 * A client-supplied `x-device-id` can be rotated; the alert is informational.
-  No member passkey/WebAuthn, TOTP or step-up challenge is claimed in v0.1.
-  Optional member MFA remains blocked on the risk-acceptance decision in
-  `EXECUTION_MAP.md`.
+* The WebAuthn ceremony in acceptance uses a software authenticator and a local
+  P-256 key. The server verifies it with the real `@simplewebauthn/server`
+  library, but a physical authenticator, browser UI and platform passkey sync
+  are still manual staging checks. TOTP relies on the server clock and the
+  acceptance suite waits for the next 30-second step instead of testing clock
+  skew.
 * The idle cap is enforced on every authenticated request and refresh. The
   activity write is throttled to one per five minutes, so the stored
   `lastUsedAt` can lag by up to five minutes; the cap check itself is exact.

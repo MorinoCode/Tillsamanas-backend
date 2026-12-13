@@ -282,6 +282,9 @@ live authenticator or recovery code. TOTP secrets are AES-GCM
 encrypted with `MEMBER_MFA_KEY` (fallback: `MODERATOR_MFA_KEY`). Passkeys verify
 against `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults: the hostname and origin
 of `PUBLIC_WEB_URL`), so both must name the real website in a split deployment.
+`npm run test:e2e:security` applies every migration to a disposable PostgreSQL
+and drives these flows over HTTP, including a real WebAuthn registration and
+assertion verified by `@simplewebauthn/server`.
 
 ### Moderator operations
 
