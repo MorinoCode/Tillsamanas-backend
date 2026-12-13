@@ -930,9 +930,12 @@ async function main() {
   const consolePage = await call('/moderation/console');
   assert.equal(consolePage.status, 200);
   assert.match(consolePage.text, /Moderation console/);
+  // Copy is resolved once into the HTML shell; the browser script reads it
+  // from data-copy instead of carrying a second English copy.
+  assert.match(consolePage.text, /View evidence/);
   const consoleScript = await call('/moderation/console.js');
   assert.equal(consoleScript.status, 200);
-  assert.match(consoleScript.text, /View evidence/);
+  assert.match(consoleScript.text, /copy\('viewEvidence'\)/);
   // The shell's JavaScript is browser code, so `tsc` cannot see it. At least
   // prove it parses rather than trusting a substring check.
   assert.doesNotThrow(
@@ -2183,9 +2186,11 @@ async function main() {
     (conversation: any) => conversation.id === boundaryConversationId
   );
   assert.ok(boundaryConversation, 'the event conversation disappeared from the list');
+  // Hide replaces the title with a word-free generic label so the thread works
+  // in either participant's language. The hidden title must not survive.
   assert.equal(
     boundaryConversation.contextTitle,
-    'Event',
+    '🎉',
     'the event-linked conversation context did not have the scrubbed value'
   );
 
@@ -2195,7 +2200,7 @@ async function main() {
   assert.equal(boundaryHistory.status, 200);
   assert.equal(
     boundaryHistory.json.data.contextTitle,
-    'Event',
+    '🎉',
     'the event-linked conversation history did not have the scrubbed context title'
   );
   const survivingMessage = boundaryHistory.json.data.messages.find(
