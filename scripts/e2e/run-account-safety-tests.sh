@@ -89,6 +89,11 @@ export EMAIL_PREFERENCES_SECRET="account-safety-email-prefs-secret-not-productio
 export MODERATION_IP_ALLOWLIST="127.0.0.1"
 # The suites call the API directly, so a spoofed X-Forwarded-For must not be
 # trusted. A trusted loopback proxy would make the spoof check see the header.
+# Set an explicit empty value so the developer's .env cannot change the result.
+export MODERATION_TRUSTED_PROXY_IPS=""
+# One API process is enough; do not inherit a developer Redis or cookie mode.
+export REDIS_URL=""
+export AUTH_REFRESH_COOKIE=0
 export SAFETY_SLA_OWNER="Nightly safety owner"
 export SAFETY_SLA_BACKUP="Nightly safety backup"
 export SAFETY_ESCALATION_EMAIL="safety@example.test"
