@@ -125,7 +125,7 @@ export const InvitesController = {
               formattedPrice: inv.event.isFree ? 'Free' : `${inv.event.priceSEK} kr`,
               isDemo: inv.event.isDemo,
               cancelledAt: inv.event.cancelledAt?.toISOString() ?? null,
-              cancelledReason: inv.event.cancelledReason
+              cancelledReason: redactEventText(inv.event.cancelledReason, inv.event)
             }
           : null,
         plan: inv.planType
