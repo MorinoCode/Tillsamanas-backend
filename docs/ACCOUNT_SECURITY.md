@@ -163,6 +163,9 @@ npm run test:e2e:security
 
 The wrapper starts a disposable PostgreSQL (`tillsamanas_security_test`), applies
 every migration, boots the real Express app in-process and uses `MAIL_TRANSPORT=file`.
+The same command runs nightly and on demand in GitHub Actions through
+`.github/workflows/integration.yml`; the pull-request workflow stays fast and
+does not run it.
 It proves the full account-security suite in the main process plus 3 limiter
 checks in a second process with `RATE_LIMITS_DISABLED=0`, including:
 
@@ -181,7 +184,9 @@ checks in a second process with `RATE_LIMITS_DISABLED=0`, including:
   the stored recovery values are the keyed hashes of those codes in order (no
   plaintext is stored);
 * factor-gated login: the challenge response has no token, refresh token,
-  cookie or user object, and the active session count does not change;
+  cookie or user object, and the total session count does not change;
+* the same gate is repeated with `AUTH_REFRESH_COOKIE=1`: the challenge sets no
+  `Set-Cookie`, and only the verified response sets the HttpOnly refresh cookie;
 * a wrong second-factor code is rejected without a session; a live TOTP code
   creates exactly one session; the same accepted step cannot be replayed;
 * five wrong attempts lock the challenge, and a correct code cannot revive it;

@@ -15,9 +15,11 @@
  * login with no session, wrong-code rejection, TOTP replay, challenge lockout,
  * single-use recovery, a real WebAuthn registration/assertion (software
  * authenticator, real @simplewebauthn verification), and disable with session
- * revocation. The wrapper's second process (account-security-rate-limit.ts)
- * proves the 10/hour boundary with the limiter enabled; this suite disables rate
- * limits so it can create many fixtures.
+ * revocation. A second app instance then repeats the factor gate in cookie mode
+ * and proves the challenge sets no Set-Cookie. The wrapper's second process
+ * (account-security-rate-limit.ts) proves the 10/hour boundary with the limiter
+ * enabled; this suite disables rate limits so it can create many fixtures.
+ * `.github/workflows/integration.yml` runs this wrapper nightly and on demand.
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -33,6 +35,7 @@ import {
   registrationResponse,
 } from './support/softwareWebauthn';
 import { createEnrollment, hashRecoveryCodes, totpCode } from '../../src/services/moderatorMfa';
+import { REFRESH_COOKIE_NAME } from '../../src/services/refreshCookie';
 import {
   KNOWN_DEVICE_TTL_MS,
   pruneKnownDevices,
@@ -64,6 +67,7 @@ const L_NEW = `security.legacy.new.${RUN_ID}@example.test`;
 const MOD_EMAIL = `security.mod.${RUN_ID}@example.test`;
 const M_EMAIL = `security.mfa.${RUN_ID}@example.test`;
 const M_LOCK_EMAIL = `security.mfa.lock.${RUN_ID}@example.test`;
+const M_COOKIE_EMAIL = `security.mfa.cookie.${RUN_ID}@example.test`;
 
 let checks = 0;
 function pass(message: string): void {
@@ -266,7 +270,7 @@ async function cleanup(): Promise<void> {
           in: [
             A_OLD, A_NEW, A_EXPIRED, A_CANCELLED, A_FRESH, B_EMAIL,
             R_EMAIL, R_NEW, C_EMAIL, C_TARGET, Q_EMAIL, Q_TARGET,
-            L_EMAIL, L_MIXED, L_NEW, M_EMAIL, M_LOCK_EMAIL,
+            L_EMAIL, L_MIXED, L_NEW, M_EMAIL, M_LOCK_EMAIL, M_COOKIE_EMAIL,
           ],
         },
       },
@@ -295,6 +299,7 @@ async function cleanup(): Promise<void> {
           { to: L_NEW },
           { to: M_EMAIL },
           { to: M_LOCK_EMAIL },
+          { to: M_COOKIE_EMAIL },
         ],
       },
     });
@@ -1071,6 +1076,86 @@ async function run(): Promise<void> {
     'MFA_DISABLED',
   ]) {
     ok(mfaEventNames.has(event), `member MFA audit contains ${event}`);
+  }
+
+  // --- refresh-cookie mode: no cookie exists before the factor -----------
+  // The suite normally runs in bearer mode. Boot one more app with the cookie
+  // flag on and prove the challenge response still has no Set-Cookie; only the
+  // verified response may set one. The flag is process config, so this is the
+  // only way to exercise both transports without a second database.
+  const previousCookieMode = config.authRefreshCookie;
+  const previousServer = server;
+  config.authRefreshCookie = true;
+  const cookieServer = http.createServer(createApp());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      cookieServer.once('error', reject);
+      cookieServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    server = cookieServer;
+
+    const cookieUser = await register(M_COOKIE_EMAIL, 'device-mfa-cookie-0001');
+    const cookieSessionsBefore = await prisma.session.count({
+      where: { userId: cookieUser.id },
+    });
+    const cookieStart = await call('/auth/mfa/totp/start', {
+      method: 'POST',
+      token: cookieUser.token,
+    });
+    equal(cookieStart.status, 200, 'cookie mode: TOTP enrollment starts');
+    const cookieSecret = cookieStart.json.data.secret as string;
+    const cookieRecovery = cookieStart.json.data.recoveryCodes as string[];
+    equal(
+      (await call('/auth/mfa/totp/confirm', {
+        method: 'POST',
+        token: cookieUser.token,
+        body: { code: totpCode(cookieSecret) },
+      })).status,
+      200,
+      'cookie mode: TOTP confirmation succeeds'
+    );
+
+    const cookieChallenge = await login(M_COOKIE_EMAIL, PASSWORD, 'device-mfa-cookie-0002');
+    equal(cookieChallenge.json.data.mfaRequired, true, 'cookie mode: login stops at the factor');
+    equal(
+      cookieChallenge.headers['set-cookie'],
+      undefined,
+      'cookie mode: the challenge response sets no refresh cookie'
+    );
+    equal(
+      cookieChallenge.json.data.refreshToken,
+      undefined,
+      'cookie mode: the challenge response carries no refresh token'
+    );
+    equal(
+      await prisma.session.count({ where: { userId: cookieUser.id } }),
+      cookieSessionsBefore,
+      'cookie mode: the challenge creates no session row'
+    );
+
+    const cookieVerified = await call('/auth/mfa/verify', {
+      method: 'POST',
+      body: {
+        challengeId: cookieChallenge.json.data.challengeId,
+        code: cookieRecovery[0],
+      },
+    });
+    equal(cookieVerified.status, 200, 'cookie mode: a recovery code completes the login');
+    const setCookie = cookieVerified.headers['set-cookie'];
+    ok(
+      Array.isArray(setCookie) &&
+        setCookie.some((value) => value.startsWith(`${REFRESH_COOKIE_NAME}=`)),
+      'cookie mode: the verified response sets the refresh cookie'
+    );
+    equal(
+      cookieVerified.json.data.refreshToken,
+      undefined,
+      'cookie mode: the verified response keeps the refresh token out of the body'
+    );
+  } finally {
+    server = previousServer;
+    config.authRefreshCookie = previousCookieMode;
+    await new Promise<void>((resolve) => cookieServer.close(() => resolve()));
   }
 
   // --- audit trail -------------------------------------------------------
