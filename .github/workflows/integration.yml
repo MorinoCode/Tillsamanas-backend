@@ -4,8 +4,6 @@ name: Integration
 # PostgreSQL, applies every migration and waits for real TOTP steps). Run it on
 # a schedule and on demand instead. The PR workflow stays the fast gate.
 on:
-  push:
-    branches: [feat/member-mfa]
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:
