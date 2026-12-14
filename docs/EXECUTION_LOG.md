@@ -871,7 +871,7 @@ Commands and observed results:
   printed, `PARITY OK`, `WITNESS-TEST SUMMARY cases=3 pass=3 fail=0 RESULT=PASS`,
   and `[ci] the retired local gate passed`. `.ci/logs/run.log` was 2070 lines before and
   after; no `the retired local gate` entry was appended.
-- `bash the retired local-gate self-test` → `PASS [1] backend-lint forced failure
+- `the retired local-gate self-test` → `PASS [1] backend-lint forced failure
   stops before later steps` and `PASS [2] dry-run asserts all nine steps in
   order`; `VERIFY-LOCAL TEST SUMMARY cases=2 pass=2 fail=0 RESULT=PASS`.
 - `the retired freeze checker` →
@@ -1377,7 +1377,7 @@ that is the docs-only reference, is rejected. No `.ci` dependency remains.
   sha/tree/count, wrong docs-reference sha/tree, drifted gate/docs sidecars,
   byte-identical final, docs-only-final copy, tree-identical final and
   mutated-source negatives, 12/12 PASS.
-- `backend/scripts/ci/run.sh the retired local gate` runs `gate-tree-test` immediately
+- `the retired local gate` runs `gate-tree-test` immediately
   after `freeze-checker`; the local gate now has ten steps. The dispatcher's
   own ten-step inventory test passes 2/2.
 - Map revision 162, body 15688 bytes and Content-SHA256
