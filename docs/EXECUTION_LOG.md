@@ -1,16 +1,25 @@
 # Execution Log (pre-Git)
 
+> Historical evidence (2026-12-14): the commands and results below were recorded
+> before the root cleanup. Names such as `scripts/local-snapshot.sh`,
+> `scripts/check-snapshot-freeze.mjs`, `scripts/p02-evidence.mjs`,
+> `summarize-run.mjs`, `verify:local` and `security/` refer to tools and paths
+> that were removed; they are kept as evidence and are not runnable today.
+
 Git is intentionally deferred until v0.1 is ready. Until the first push, this
 file and `snapshots/*.tar.gz` are the record of what changed and how to roll
 back.
 
 ## How to use
 
-1. Before a phase (or any risky change), run `bash scripts/local-snapshot.sh`.
-2. Add a row below with the snapshot path, the files changed, the exact check
-   command and its result.
-3. Roll back by extracting the snapshot over the working tree, then re-running
-   the recorded check.
+The pre-Git snapshot workflow is retired. This log is a historical record; use
+Git for new work.
+
+1. Before a risky change, make a Git commit or tag.
+2. Add a row below with the commit (or the historical snapshot path), the files
+   changed, the exact check command and its result.
+3. Roll back with Git, or by extracting the recorded archive over the working
+   tree, then re-running the recorded check.
 
 Do not put secrets in this file. Do not rely on the snapshot for database data:
 it excludes `backend/.pgdata`, `backend/uploads` and `backend/backups` on
@@ -955,6 +964,9 @@ frozen revision is now revision 138, body 30189 bytes and Content-SHA256
 ## P0.2 — re-freeze for P2.1 implementation (2026-12-06)
 
 **PASS (witness re-attested; this is not a product gate or P0.4 closure).**
+> Historical note (2026-12-14): the `summarize-run` helper and its fixture named
+> below were removed in the cleanup; they are not available.
+
 The P2.1 normalizer `backend/scripts/ci/summarize-run.mjs` and its two-case
 fixture `backend/scripts/ci/summarize-run.test.mjs` were added. The fixture
 reports `SUMMARY cases=2 pass=2 fail=0 RESULT=PASS` in

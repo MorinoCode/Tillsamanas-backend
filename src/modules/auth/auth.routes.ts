@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { AuthController } from './auth.controller';
+import { MemberMfaController } from './memberMfa.controller';
 import { authLimiter, emailLimiter, securityLimiter } from '../../middlewares/rateLimit';
 import { requireAuth } from '../../middlewares/auth';
 
@@ -13,6 +14,22 @@ router.get('/capabilities', AuthController.capabilities);
 // throttled per IP before they ever reach the controller.
 router.post('/register', authLimiter, AuthController.register);
 router.post('/login', authLimiter, AuthController.login);
+// Second factor. Public only because the password-gated challenge id is the
+// capability; no session exists until one of these proofs succeeds.
+router.post('/mfa/verify', authLimiter, MemberMfaController.verifyTotpLogin as any);
+router.post('/mfa/passkey/verify', authLimiter, MemberMfaController.verifyPasskeyLogin as any);
+// Enrollment and status require a live member session.
+router.get('/mfa', requireAuth as any, MemberMfaController.status as any);
+router.post('/mfa/totp/start', requireAuth as any, securityLimiter, MemberMfaController.startTotp as any);
+router.post('/mfa/totp/confirm', requireAuth as any, securityLimiter, MemberMfaController.confirmTotp as any);
+router.post(
+  '/mfa/passkey/options',
+  requireAuth as any,
+  securityLimiter,
+  MemberMfaController.passkeyOptions as any
+);
+router.post('/mfa/passkey', requireAuth as any, securityLimiter, MemberMfaController.registerPasskey as any);
+router.post('/mfa/disable', requireAuth as any, securityLimiter, MemberMfaController.disable as any);
 // Sending mail is the expensive part; these are throttled tighter than sign-in.
 router.post('/forgot-password', emailLimiter, AuthController.forgotPassword);
 router.post('/reset-password', authLimiter, AuthController.resetPassword);

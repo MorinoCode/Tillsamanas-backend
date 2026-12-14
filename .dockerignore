@@ -4,10 +4,6 @@ dist
 .env.*
 !/.env.example
 *.log
-dev.db
-dev.db-journal
-prisma/dev.db
-prisma/dev.db-journal
 # Local data that must never be sent to a builder or a remote daemon.
 .pgdata
 uploads

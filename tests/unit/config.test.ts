@@ -29,6 +29,10 @@ const MANAGED = [
   'MAIL_CANARY_DISABLED',
   'MODERATOR_JWT_SECRET',
   'MODERATOR_MFA_KEY',
+  'MEMBER_MFA_KEY',
+  'WEBAUTHN_RP_ID',
+  'WEBAUTHN_ORIGIN',
+  'WEBAUTHN_RP_NAME',
   'MODERATOR_JWT_EXPIRES_IN',
   'MODERATION_IP_ALLOWLIST',
   'MODERATION_TRUSTED_PROXY_IPS',
@@ -115,6 +119,43 @@ async function errorOf(promise: Promise<unknown>): Promise<string> {
 
 afterEach(() => {
   vi.resetModules();
+});
+
+describe('member MFA configuration', () => {
+  it('falls back to the moderator key and derives WebAuthn defaults', async () => {
+    const { config } = await load({ MEMBER_MFA_KEY: '' });
+    expect(config.memberMfaKey).toBe(config.moderatorMfaKey);
+    expect(config.webauthn).toEqual({
+      rpId: 'localhost',
+      origin: 'http://localhost:3344',
+      rpName: 'Tillsamanas',
+    });
+  });
+
+  it('refuses a short member key in production', async () => {
+    await expect(
+      production({ MEMBER_MFA_KEY: 'short' })
+    ).rejects.toThrow(/MEMBER_MFA_KEY \(at least 32 characters\)/);
+  });
+
+  it('accepts explicit WebAuthn values and survives an invalid public web URL', async () => {
+    const explicit = await load({
+      MEMBER_MFA_KEY: 'member-key',
+      WEBAUTHN_RP_ID: 'login.example.test',
+      WEBAUTHN_ORIGIN: 'https://login.example.test',
+      WEBAUTHN_RP_NAME: 'Example',
+    });
+    expect(explicit.config.memberMfaKey).toBe('member-key');
+    expect(explicit.config.webauthn).toEqual({
+      rpId: 'login.example.test',
+      origin: 'https://login.example.test',
+      rpName: 'Example',
+    });
+
+    const fallback = await load({ PUBLIC_WEB_URL: 'not a url' });
+    expect(fallback.config.webauthn.origin).toBe('http://localhost:3344');
+    expect(fallback.config.webauthn.rpId).toBe('localhost');
+  });
 });
 
 describe('development defaults', () => {

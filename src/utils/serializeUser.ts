@@ -28,7 +28,19 @@ function parsePhotos(value: unknown): string[] {
  * controller.
  */
 export function serializeUser(user: Record<string, any>) {
-  const { password: _password, ...rest } = user;
+  // MFA relations and any accidental secret column stay server-side even when
+  // a handler loads them for verification.
+  const {
+    password: _password,
+    totpSecretEnc: _totpSecretEnc,
+    recoveryCodeHashes: _recoveryCodeHashes,
+    lastTotpStep: _lastTotpStep,
+    mfa: _mfa,
+    mfaChallenges: _mfaChallenges,
+    passkeys: _passkeys,
+    webauthnCredentials: _webauthnCredentials,
+    ...rest
+  } = user;
   return {
     ...rest,
     photos: parsePhotos(rest.photos),

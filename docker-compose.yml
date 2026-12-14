@@ -180,7 +180,7 @@ services:
     restart: unless-stopped
     networks:
       default:
-        ipv4_address: 172.30.0.10
+        ipv4_address: ${CI_NGINX_IP:-172.30.0.10}
     ports:
       - "${BACKEND_PORT:-4000}:80"
     volumes:
@@ -244,4 +244,4 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: ${CI_NETWORK_SUBNET:-172.30.0.0/24}
