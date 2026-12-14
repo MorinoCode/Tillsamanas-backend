@@ -204,6 +204,28 @@ and pinned by `npm run test:mail`. A multi-replica fleet should rely on the scra
 rules above for the fleet-wide view; the in-process monitor only sees its own
 replica.
 
+## Log shipping
+
+Container stdout/stderr is shipped by an opt-in Vector sidecar in
+`deploy/observability/`. It is not part of the default stack:
+
+```bash
+LOG_SHIPPING_URL=http://loki:3100 \
+  docker compose -f docker-compose.yml \
+    -f deploy/observability/docker-compose.logs.yml up -d logs
+```
+
+The pipeline reads Docker logs through the socket (read-only), labels each
+stream with the container name and posts to a Loki-compatible endpoint. It adds
+no fields and removes none, so the log rules above remain the privacy contract.
+Check the config after an edit:
+
+```bash
+docker run --rm -e LOG_SHIPPING_URL=http://127.0.0.1:3100 \
+  -v "$PWD/deploy/observability/vector.toml:/etc/vector/vector.toml:ro" \
+  timberio/vector:0.50.0-alpine validate --no-environment /etc/vector/vector.toml
+```
+
 ## Browser error tracking (Sentry)
 
 The Next.js app uses `@sentry/nextjs` only when
@@ -225,8 +247,8 @@ Client environment: `NEXT_PUBLIC_SENTRY_DSN`,
 
 ```bash
 cd backend && npm run test:metrics   # 107 checks, pauses then kills its own database, then runs the web scrub test
-cd website && npm run test:sentry    # 20 scrub-policy checks, no SDK/browser needed
-cd website && npm run build          # must build with NEXT_PUBLIC_SENTRY_DSN empty
+cd frontend && npm run test:sentry    # 20 scrub-policy checks, no SDK/browser needed
+cd frontend && npm run build          # must build with NEXT_PUBLIC_SENTRY_DSN empty
 ```
 
 The acceptance suite starts the real app on a loopback port, asserts validation,
@@ -254,6 +276,8 @@ check; hardcoding `db_up 1` fails the outage check.
 * Probe/snapshot single-flight entries older than 30s are abandoned and one
   fresh attempt is allowed. A query that never settles can therefore leave at
   most one abandoned query per 30s, not one per scrape.
-* There is no distributed tracing, no log shipping and no product analytics.
+* There is no distributed tracing and no product analytics. Log shipping exists
+  only as the opt-in sidecar above: a deployment that does not start it keeps
+  container logs on the host only.
 * Browser Sentry without a DSN is structurally no-op; only a build/runtime test
   on the deployed origin proves the DSN path itself.

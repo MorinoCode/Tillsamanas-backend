@@ -79,8 +79,18 @@ are defined.
 - Backup/drill timers alert when a drill is missing, failed or older than
   `RESTORE_DRILL_MAX_AGE_DAYS`, or the newest backup is older than
   `BACKUP_MAX_AGE_MINUTES`.
-- Alert separately on database/Redis health, 5xx rate, socket disconnect spikes
-  and certificate expiry at the infrastructure layer.
+- `tillsamanas-endpoint-check.timer` runs `scripts/ops/check-endpoints.sh`
+  every five minutes: public URLs must answer 2xx and a TLS certificate must
+  have at least `CERT_MIN_DAYS` (default 21) left. It alerts through
+  `OPS_ALERT_WEBHOOK_URL`.
+- `scripts/ops/verify-operations.sh` records the [operations proof](RUNBOOK.md#prove-operations):
+  installed timers, freshness, restore evidence, uptime, certificate and a test
+  alert in one report. This is what makes the timers evidence instead of a
+  claim.
+- Database and Redis health, the 5xx rate and socket disconnect spikes are
+  covered by `opsMonitor` and the scrape rules above. Container logs can be
+  shipped with the opt-in Vector sidecar in `deploy/observability/`
+  (`OBSERVABILITY.md#log-shipping`).
 
 ## Safety SLA
 

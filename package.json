@@ -35,6 +35,7 @@
     "test:typecheck": "tsc -p tsconfig.test.json",
     "typecheck:regression": "tsc -p tsconfig.regression.json",
     "test:backup": "bash scripts/backup/test-drill-guards.sh && bash scripts/backup/test-restore-guards.sh && bash scripts/backup/test-offsite-failure.sh",
+    "test:ops": "node scripts/ops/test-ops-scripts.mjs",
     "test:retention": "bash scripts/retention/run-tests.sh",
     "test:metrics": "bash scripts/metrics/run-tests.sh",
     "lint": "eslint src scripts --max-warnings 0",

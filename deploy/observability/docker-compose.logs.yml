@@ -1,0 +1,27 @@
+# Opt-in log shipping. It is a separate file so the normal stack keeps its
+# current shape and needs no new service or host mount.
+#
+#   LOG_SHIPPING_URL=http://loki:3100 \
+#     docker compose -f docker-compose.yml \
+#       -f deploy/observability/docker-compose.logs.yml up -d logs
+#
+# The shipper reads container logs through the Docker API, so it needs the
+# socket read-only. It has no published port and no credentials of its own; the
+# Loki endpoint and any tenant header are deployment values.
+services:
+  logs:
+    image: timberio/vector:0.50.0-alpine
+    # Fixed name, so `exclude_containers = ["vector"]` in vector.toml matches.
+    container_name: vector
+    restart: unless-stopped
+    environment:
+      LOG_SHIPPING_URL: ${LOG_SHIPPING_URL:?Set LOG_SHIPPING_URL to the Loki base URL}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Relative paths in an override file resolve against the project
+      # directory, not this file's directory: keep the full path from backend/.
+      - ./deploy/observability/vector.toml:/etc/vector/vector.toml:ro
+      - vector-data:/var/lib/vector
+
+volumes:
+  vector-data:

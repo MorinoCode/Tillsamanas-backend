@@ -1,0 +1,18 @@
+[Unit]
+Description=Tillsamanas public uptime and TLS-certificate check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tillsamanas
+Group=tillsamanas
+# backup.env carries the webhook; endpoint.env carries ENDPOINT_URLS (or the
+# PUBLIC_* origins the script derives them from).
+EnvironmentFile=-/etc/tillsamanas/backup.env
+EnvironmentFile=-/etc/tillsamanas/endpoint.env
+Environment=OPS_ALERT_REQUIRED=1
+# `env bash` keeps the unit independent of the checkout's executable bit.
+ExecStart=/usr/bin/env bash /opt/tillsamanas/backend/scripts/ops/check-endpoints.sh
+UMask=0077
+Nice=10
