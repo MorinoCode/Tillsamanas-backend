@@ -23,17 +23,17 @@ purpose.
 
 | Date (UTC) | Phase | Changed | Check | Result | Rollback |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-04 | 0 — local baseline | `scripts/local-snapshot.sh`; `backend/.env.ci`; `backend/scripts/ci/run.sh`; `backend/scripts/ci/check-config.mjs`; `backend/scripts/ci/smoke.mjs`; `backend/scripts/ci/README.md`; `backend/docs/EXECUTION_LOG.md`; `backend/.dockerignore`; `backend/docker-compose.yml` (nginx tag); `.gitignore` | `bash scripts/local-snapshot.sh`; `bash backend/scripts/ci/run.sh config`; `bash backend/scripts/ci/run.sh nginx`; slow-server smoke; `COMPOSE_PROJECT=backend` guard; missing-fixture-key test; Compose-missing-gate test; snapshot overwrite guard; syntax checks | PASS — snapshot `snapshots/tillsamanas-20261204T150522Z.tar.gz`; compose config OK; fixture and Compose-resolved production gates match; nginx -t OK with the Compose tag; slow smoke (2×6s) OK; project guard exits 1; missing `JWT_SECRET` fails closed; removing a gate from Compose fails closed; overwrite refused without `SNAPSHOT_FORCE=1`; syntax OK | Restore `snapshots/tillsamanas-20261204T150522Z.tar.gz` |
+| 2026-12-04 | 0 — local baseline | `the retired snapshot tool`; `backend/.env.ci`; `backend/scripts/ci/run.sh`; `backend/scripts/ci/check-config.mjs`; `backend/scripts/ci/smoke.mjs`; `backend/scripts/ci/README.md`; `backend/docs/EXECUTION_LOG.md`; `backend/.dockerignore`; `backend/docker-compose.yml` (nginx tag); `.gitignore` | `bash the retired snapshot tool`; `bash backend/scripts/ci/run.sh config`; `bash backend/scripts/ci/run.sh nginx`; slow-server smoke; `COMPOSE_PROJECT=backend` guard; missing-fixture-key test; Compose-missing-gate test; snapshot overwrite guard; syntax checks | PASS — snapshot `snapshots/tillsamanas-20261204T150522Z.tar.gz`; compose config OK; fixture and Compose-resolved production gates match; nginx -t OK with the Compose tag; slow smoke (2×6s) OK; project guard exits 1; missing `JWT_SECRET` fails closed; removing a gate from Compose fails closed; overwrite refused without `SNAPSHOT_FORCE=1`; syntax OK | Restore `snapshots/tillsamanas-20261204T150522Z.tar.gz` |
 | 2026-12-04 | 1 — deployable artifact | `backend/docker-compose.yml` (web runtime env incl. `API_INTERNAL_URL`, `WEB_ALLOW_LOCALHOST` default 0, CI uploads volume); `backend/.env.ci` (`UPLOADS_SOURCE=ci_uploads`, `WEB_API_INTERNAL_URL=http://lb/api/v1`); `backend/scripts/ci/run.sh` (fresh `down -v`, healthy replica assert before/after smoke, checked teardown); `backend/scripts/ci/check-config.mjs` (resolved uploads-mount assert); `backend/scripts/ci/check-context.mjs` (build-context gate); `backend/Dockerfile` (healthcheck `/api/ready`); `backend/scripts/ci/smoke.mjs` (web HTML + register/login/me/feed with private cache); `backend/scripts/ci/README.md`; `backend/docs/EXECUTION_LOG.md` | `CI_LOG=0 bash backend/scripts/ci/run.sh config`; `CI_LOG=0 bash backend/scripts/ci/run.sh all`; image local-file checks; `docker image inspect` healthcheck; `docker ps -a` / volume filters after teardown | PASS — config asserted the build-context exclusions, `ci_uploads` and the production gates; `all_exit=0`; `all` began with a guarded `down -v`, asserted a clean start, and applied 20 migrations to a fresh CI database; backend, migrate and web images built; `nginx -t` passed with `nginx:1.27.3-alpine`; 2 healthy backend replicas asserted before and after the smoke (healthcheck `/api/ready`); web + nginx started; `/api/ready` through `http://127.0.0.1:4100` returned 200; web `/` on `:3444` returned 200 HTML; smoke passed health, ready, web, register, login, members/me and the feed with a private-cache authenticated request; explicit teardown + assertion left zero CI containers and zero CI volumes; both images contain no `.env`, `.pgdata`, `uploads`, `backups`, `.e2e-mail`, `test-results` or `playwright-report` | Restore `snapshots/tillsamanas-20261204T153723Z.tar.gz` |
 | 2026-12-04 | 1b — false-green hardening | `backend/scripts/ci/smoke.mjs` (seeded web title assertion, auth-dependent `my_events` feed, `CI_SMOKE_DROP_AUTH` negative hook); `backend/scripts/ci/run.sh` (seed separated from `migrate`; replica gate checks effective container/image healthcheck, fails closed without `.ci/image-ids.txt`, requires the recorded image ID, and probes `/api/ready` inside each replica; `CI_BUILD_NO_CACHE`; `health` command); `backend/scripts/ci/README.md`; `backend/docs/EXECUTION_LOG.md`; phase-1 `backend/Dockerfile` healthcheck `/api/ready` and `backend/docker-compose.yml` `API_INTERNAL_URL`/`ci_uploads` wiring | `CI_BUILD_NO_CACHE=1 KEEP_STACK=1 CI_LOG=0 bash backend/scripts/ci/run.sh all`; `docker inspect` of both running replicas; stop/start Postgres with `HEALTH_WAIT_SECONDS=15|120 CI_LOG=0 bash backend/scripts/ci/run.sh health`; `WEB_API_INTERNAL_URL=http://127.0.0.1:9/api/v1 ... smoke`; `CI_SMOKE_DROP_AUTH=1 ... smoke`; remove `.ci/image-ids.txt` and run `health`; `CI_LOG=0 ... all`; zero-container/volume filters | **PASS** — no-cache keep run exit 0 rebuilt final-source backend image `sha256:92f4cff0f5f52d85dff4e8dcf082d24bd01dd8842b6972263c116c836c832a72`; both running containers reported `healthcheck=["CMD-SHELL","wget --no-verbose --tries=1 --spider http://localhost:4000/api/ready || exit 1"] status=healthy` with the recorded image ID; `backend replicas healthy: 2 (/api/ready in container and image, recorded build)` before and after smoke. With Postgres stopped, direct `/api/ready` returned `HTTP/1.1 503 Service Unavailable` and the gate exited 1: `expected 2 backend replicas with a successful /api/ready probe and Docker health after 15s, found 0 of 2`; restarting Postgres gave `health_up_exit=0`. Negative web exited 1 with `web / did not render any public API event title (دورهمی مافیا | آشنایی با ایرانی‌های استکهلم | VESSBROZ - Swedish Autumn Edition | 🍸 Södermalm Bar Hopping & Mingel); server-side API fallback is broken`; negative feed exited 1 with `authenticated my_events feed must be empty for this account, got count 3`. Final clean `CI_LOG=0 ... all` was `final_clean_all_exit=0`: clean start, 20 migrations, one disposable seed, two healthy replicas before and after smoke, `teardown verified`, `containers=0 volumes=0`; the 16:17Z final clean run's backend image was `sha256:5e382f38f27e895b3484fb014ef1bece4d15e8f7586e3f5bb43eb8a476c14bfc`, matched against `.ci/image-ids.txt` (`.ci` is regenerated on each build; this ID is run-specific). Removing `.ci/image-ids.txt` made `health` exit 1 with `missing .ci/image-ids.txt; run 'run.sh build' so the replica image is provenance-checked`; no container was accepted without recorded provenance. `run.sh config` asserted the resolved `/app/uploads` mount is the `ci_uploads` named volume and the `.dockerignore` build-context exclusions. Seed runs only in `smoke`/`all`, not `migrate`; local `backend` stack/uploads/data untouched; no git state. | Restore `snapshots/tillsamanas-20261204T161700Z.tar.gz` |
 | 2026-12-04 | 2 — دو replica واقعی | `backend/src/utils/instance.ts`; `backend/src/app.ts` (`instance` و `no-store` در `/api/health`); `backend/src/modules/chat/chat.gateway.ts` (فریم `server_instance`، ack اختیاری `join_conversation`، هشدار صریح بدون adapter); `backend/test/two-replica/{compose.yml,nginx.conf,run.sh}`; `backend/scripts/e2e/two-replica.ts`; `backend/package.json` (`test:two-replica`); `backend/scripts/ci/run.sh` (stage `verify`، `VERIFY_TESTS`، `CI_FULL`); `backend/scripts/ci/README.md`; `backend/README.md`; `backend/docs/EXECUTION_LOG.md` | `npx tsc -p tsconfig.test.json`; `npx eslint src scripts --max-warnings 0`; `CI_LOG=0 npm run test:two-replica`; `npm run test:two-replica -- --no-redis`; `VERIFY_TESTS=test:two-replica bash backend/scripts/ci/run.sh verify`; `VERIFY_TESTS=test:does-not-exist bash backend/scripts/ci/run.sh verify`; `CI_FULL=0 CI_LOG=0 bash backend/scripts/ci/run.sh all` (فاز ۱ بدون رگرسیون)؛ container/volume filters | **PASS** — gate exit 0: 7 positive checks + negative control; هر دو replica روی image `sha256:f84fe4a081e74019b7d6d25eda048a73eaa3e6737fff5507d2e7bf7f0c6694d1` (همان اجرا)؛ LB چسبنده (HTTP و polling→websocket روی api-b); delivery دقیقاً یک‌بار api-a→api-b; read receipt از api-b; hidden در history/preview/unread و retry؛ `--no-redis` exit 1 با `NEGATIVE_CONTROL_CONFIRMED`; `verify` exit 0؛ تست ناموجود exit 1؛ `run.sh all` هم exit 0؛ صفر container/volume | Restore `snapshots/tillsamanas-20261204T173640Z.tar.gz` |
 | 2026-12-04 | 3 — migration gate | `backend/scripts/migrations/check-destructive.mjs`; `backend/scripts/migrations/.migration-baseline.json`; `backend/scripts/migrations/destructive-allowlist.json`; `backend/scripts/migrations/test-check-destructive.mjs`; `backend/scripts/ci/migrate-from-snapshot.sh`; `backend/scripts/ci/run.sh` (three-test `VERIFY_TESTS` default, list read into an array); `backend/scripts/backup/backup-crypto.sh` (HMAC key without CRLF); `backend/scripts/backup/backup-db.sh` (relative sha256 sidecars); `backend/package.json` (`test:migrations`, `test:migrations:db`); `backend/docs/MIGRATIONS.md`; `backend/scripts/ci/README.md` | `npm run test:migrations`; `bash scripts/ci/migrate-from-snapshot.sh` with the real backup; the same with an empty `BACKUP_DIR`; the same with a wrong key; `CI_LOG=0 bash scripts/ci/run.sh verify`; `npx eslint src scripts --max-warnings 0`; `bash scripts/backup/test-restore-guards.sh` | **PASS** — static gate: 20 migrations (20 baseline, 0 new), 39/39 fixtures covering every destructive rule in upper and lower case, `DROP SCHEMA`/`DROP OWNED`/`DO` blocks, and mixed `ADD COLUMN` clauses, a rewritten applied migration, a baseline file missing from disk, a destructive migration without a marker, and an expired allowlist row all exit 1. Database gate with the real encrypted backup: sha256 + HMAC verified, decrypted, restored in sections (pre-data, `pg_trgm`, data, post-data), then `migrate deploy` reported no pending migrations, `migrate status` said up to date, `migrate diff --exit-code` said “No difference detected”, the restored data read 5 User + 3 Event + 2 Message, the write/update/delete smoke passed, a probe migration proved a genuinely pending migration applies to the restored data (`PENDING_MIGRATION_APPLIED=_migration_gate_probe`), and the container was removed (zero leftovers); log `.ci/migrate-gate-backup.log` ends `RESULT=PASS snapshot=backup`. Controls: no backup → `SNAPSHOT=seeded` and PASS (not production evidence); wrong key → exit 1 before decryption; backup without a key → exit 1. `run.sh verify` passed with `test:two-replica`, `test:migrations` and `test:migrations:db` (`.ci/verify-phase3.log`); this exposed and fixed a real gate bug where npm consumed the here-string, so only the first test ran. `eslint src scripts --max-warnings 0` exit 0; backup guard suite 7 passed / 0 failed. First local backup: `backend/backups/tillsamanas-nightly-20261204T182315Z.dump.enc` plus `.sha256`, `.hmac`, `.manifest` and uploads sidecars; key is outside the repo in `%TEMP%\tillsamanas-backup-key.<redacted>` and must move to the secret store before it is relied on | Restore `snapshots/tillsamanas-20261204T181839Z.tar.gz` |
-| 2026-12-04 | 4 — DR rehearsal و عملیات | `backend/scripts/dr/{compose.yml,restore-artifact.sh,rehearse-local.sh,drill-smoke.mjs,run-tests.sh}`; `backend/scripts/backup/{backup-crypto.sh,heartbeat.sh,restore-drill.sh,backup-db.sh,run-monthly-drill.sh,check-restore-drill.sh,test-heartbeat.mjs,test-key-rotation.sh,test-drill-guards.sh,test-offsite-failure.sh}`; `backend/scripts/ci/migrate-from-snapshot.sh` (previous-key restore); `backend/scripts/ci/run.sh` (five-gate verify default); `backend/scripts/ci/README.md`; `backend/package.json` (`test:dr`); `backend/.env.example` (heartbeat/rotation vars); `backend/docs/INCIDENT_RESPONSE.md`; `backend/docs/PRODUCTION_RESILIENCE.md`; `.gitignore`; `scripts/local-snapshot.sh`; `backend/docs/EXECUTION_LOG.md` | `BACKUP_ENCRYPTION_KEY_FILE=<key> npm run test:dr`; `BACKUP_ENCRYPTION_KEY_FILE=<key> CI_LOG=0 bash backend/scripts/ci/run.sh verify`; rehearsal with a rotated current key plus the old key as previous; the same without the previous key; `DRILL_LOGIN_EMAIL` with a wrong password; `BACKUP_DIR=<empty> DR_REQUIRE=1`; `npm run test:backup`; `npx eslint src scripts --max-warnings 0`; zero container/volume filters | **PASS** — clean-environment rehearsal restored the newest encrypted backup into a fresh `tillsamanas-dr` project: SHA-256 + HMAC + manifest matched, 5 User / 3 Event / 2 Message, restore 502–554 ms, then the API booted from the recorded image `sha256:0e221420eddd4e51085e6ff34375dbe98a44b090d9be92d2daefc24eae88fc0b`; `/api/ready`, restored feed (count 3), login (disposable), invite/accept, and chat send/read all passed; `RESULT=PASS` and teardown verified with zero drill containers/volumes. Rotation: a new primary key with the old key as previous restored the same artifact and re-ran the migration gate (`RESULT=PASS snapshot=backup`); without the previous key the rehearsal failed at `database HMAC mismatch` with no leftovers and the migration gate exited 1. Heartbeat 7/7 tests, key rotation 12/12, backup guards 36/36 (15 freshness + 7 artifact + 14 offsite retention); rehearsal with wrong restored-login credentials returned 401 and still tore down; `DR_REQUIRE=1` without a backup exited 1 while the default no-backup path printed `DR_REHEARSAL=SKIP`. `run.sh verify` exit 0 with `test:two-replica`, `test:migrations`, `test:migrations:db`, `test:backup` and `test:dr`; `eslint` exit 0; no Git state. | Restore `snapshots/tillsamanas-20261204T194719Z.tar.gz` |
+| 2026-12-04 | 4 — DR rehearsal و عملیات | `backend/scripts/dr/{compose.yml,restore-artifact.sh,rehearse-local.sh,drill-smoke.mjs,run-tests.sh}`; `backend/scripts/backup/{backup-crypto.sh,heartbeat.sh,restore-drill.sh,backup-db.sh,run-monthly-drill.sh,check-restore-drill.sh,test-heartbeat.mjs,test-key-rotation.sh,test-drill-guards.sh,test-offsite-failure.sh}`; `backend/scripts/ci/migrate-from-snapshot.sh` (previous-key restore); `backend/scripts/ci/run.sh` (five-gate verify default); `backend/scripts/ci/README.md`; `backend/package.json` (`test:dr`); `backend/.env.example` (heartbeat/rotation vars); `backend/docs/INCIDENT_RESPONSE.md`; `backend/docs/PRODUCTION_RESILIENCE.md`; `.gitignore`; `the retired snapshot tool`; `backend/docs/EXECUTION_LOG.md` | `BACKUP_ENCRYPTION_KEY_FILE=<key> npm run test:dr`; `BACKUP_ENCRYPTION_KEY_FILE=<key> CI_LOG=0 bash backend/scripts/ci/run.sh verify`; rehearsal with a rotated current key plus the old key as previous; the same without the previous key; `DRILL_LOGIN_EMAIL` with a wrong password; `BACKUP_DIR=<empty> DR_REQUIRE=1`; `npm run test:backup`; `npx eslint src scripts --max-warnings 0`; zero container/volume filters | **PASS** — clean-environment rehearsal restored the newest encrypted backup into a fresh `tillsamanas-dr` project: SHA-256 + HMAC + manifest matched, 5 User / 3 Event / 2 Message, restore 502–554 ms, then the API booted from the recorded image `sha256:0e221420eddd4e51085e6ff34375dbe98a44b090d9be92d2daefc24eae88fc0b`; `/api/ready`, restored feed (count 3), login (disposable), invite/accept, and chat send/read all passed; `RESULT=PASS` and teardown verified with zero drill containers/volumes. Rotation: a new primary key with the old key as previous restored the same artifact and re-ran the migration gate (`RESULT=PASS snapshot=backup`); without the previous key the rehearsal failed at `database HMAC mismatch` with no leftovers and the migration gate exited 1. Heartbeat 7/7 tests, key rotation 12/12, backup guards 36/36 (15 freshness + 7 artifact + 14 offsite retention); rehearsal with wrong restored-login credentials returned 401 and still tore down; `DR_REQUIRE=1` without a backup exited 1 while the default no-backup path printed `DR_REHEARSAL=SKIP`. `run.sh verify` exit 0 with `test:two-replica`, `test:migrations`, `test:migrations:db`, `test:backup` and `test:dr`; `eslint` exit 0; no Git state. | Restore `snapshots/tillsamanas-20261204T194719Z.tar.gz` |
 | 2026-12-04 | 5 — retention/pruning | `backend/src/services/retention.ts`; `backend/src/config/index.ts` (`RETENTION_*` + dry-run default); `backend/src/services/opsMonitor.ts` (scheduled call); `backend/prisma/schema.prisma`; `backend/prisma/migrations/20261218090000_retention_indexes/migration.sql`; `backend/scripts/migrations/.migration-baseline.json` (21); `backend/scripts/retention/{run.ts,run-tests.sh,cli.ts}`; `backend/package.json` (`retention`, `test:retention`); `backend/scripts/ci/{run.sh,README.md}` (six-gate verify); `backend/.env.example`; `backend/docs/{DATA_RETENTION.md,PRODUCTION_RESILIENCE.md}` | `npm run test:retention` (58/58); temp `lt`→`lte` mutation exit 1 then reverted; `npm run test:migrations` (21 baseline/0 new, 39/39 fixtures); `BACKUP_ENCRYPTION_KEY_FILE=<key> npm run test:migrations:db` (PASS snapshot=backup, 21 migrations, no drift); `npm run test:backup` (36/36); `npm run test:dr` (restore 642 ms); `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` (six gates, exit 0); `npm run build`; `npm run test:typecheck`; `npm run lint` | **PASS** — retention: strict cutoff boundary per class, dry-run zero deletes, real run 9 deletes then 0, advisory-lock skip with a second process and CLI exit 2, retry after lock release, complaint prune regression, exact `Report.evidence` and `ModerationAction` survival, `EmailSuppression`/`ModeratorAuthEvent`/PENDING+SENDING outbox untouched, unset `RETENTION_DRY_RUN` defaults to dry-run; migration gate applied the five indexes to the restored backup with zero drift; six-gate verify exit 0; DR booted image `sha256:7ea31b44053371b3ff70be68394fc1bc2c396d8752c3c03f910740c0888e90ca`; no Git state | Restore `snapshots/tillsamanas-20261204T231747Z.tar.gz` |
-| 2026-12-05 | 6 — observability | `backend/src/middlewares/correlation.ts`; `backend/src/middlewares/metrics.ts`; `backend/src/utils/routeLabel.ts`; `backend/src/services/metricsReport.ts`; `backend/src/services/opsStatus.ts`; `backend/src/services/httpAlertPolicy.ts`; `backend/src/services/errorTracking.ts`; `backend/src/services/opsMonitor.ts`; `backend/src/app.ts`; `backend/scripts/metrics/run.ts`; `backend/scripts/metrics/run-tests.sh`; `backend/package.json` (`test:metrics`); `backend/scripts/ci/run.sh` (seven-gate verify); `backend/docs/OBSERVABILITY.md`; `backend/README.md`; `backend/.env.example`; `backend/docker-compose.yml`; `website/lib/sentry.ts`; `website/lib/sentryScrub.ts`; `website/scripts/test-sentry-scrub.ts`; `website/components/Telemetry.tsx`; `website/components/AppShell.tsx`; `website/components/AppError.tsx`; `website/app/global-error.tsx`; `website/next.config.mjs`; `website/Dockerfile`; `website/.env.example`; `website/README.md`; `website/package.json`; `website/package-lock.json` | `bash scripts/local-snapshot.sh` → `snapshots/tillsamanas-20261205T090000Z-pre-phase6.tar.gz`; `npm run test:metrics` (100/100, pauses then kills its disposable PostgreSQL mid-run, then the 20-check web scrub policy); temp `<=` to `<` mutation exit 1 then reverted; temp hardcoded `db_up 1` exit 1 then reverted; `npm run build`; `npm run test:typecheck`; `npm run lint`; `cd website && npm run build`; `npm run lint`; `npm run test:sentry` (20/20); `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify`; `CI_LOG=0 bash backend/scripts/ci/run.sh config`; `docker build` of the web image; production `next start` with no DSN scanned for Sentry SDK/ingest markers in CSP, HTML and all 16 loaded chunks | **PASS** — correlation accepts 8/64-char ids, replaces every invalid id with UUID v4, echoes the header, exposes it through CORS and logs method/templated-route/status/ms/id without the query string; histogram exports all eight buckets plus `+Inf`, `_sum`, `_count`, collapses dynamic URLs to `/api/v1/events/:id` and unmatched URLs to `unmatched`; bucket boundaries are inclusive; `/api/metrics` stays 404 without the token and 200 with the token; with the database paused the probe still answers in 1517ms and recovers after unpause; after `docker kill` it still answers 200 with `tillsamanas_db_up 0`, omits DB gauges, keeps counting traffic, while `/api/ready` is 503; a real request to the dead events route returns 500 with its correlation id, no driver text, and increments `tillsamanas_http_5xx_total`; alert policy tests pin 5% 5xx/min-volume/burst and 2s p95/min-volume with separate API/safety cooldowns; Sentry tags keep `request_id` and the real status while body/cookies/headers/query are scrubbed and vitals tag only the metric name; web build/lint exit 0 with no DSN and no Sentry SDK/ingest markers in the served HTML/CSP/loaded chunks, while a test DSN adds only `https://o42.ingest.sentry.io` to `connect-src`; `test:sentry` 20/20 scrubs breadcrumbs/extra/contexts/free-text messages/exception values while keeping the fixed vitals identity; compose config and the web Docker build pass; seven-gate verify exit 0 (two-replica 7 checks + negative control, migration gate `RESULT=PASS snapshot=backup`, backup gate, retention 58/58, metrics 100/100, DR restore 539–638ms across three verify runs on image `sha256:7ea31b44053371b3ff70be68394fc1bc2c396d8752c3c03f910740c0888e90ca`); the same 100-check metrics gate and 20-check scrub test run in the CI backend job; no Git state | Restore `snapshots/tillsamanas-20261205T130000Z-phase6.tar.gz` |
-| 2026-12-05 | 7 — امنیت حساب و هویت | `backend/prisma/schema.prisma`; `backend/prisma/migrations/20261219090000_account_security_identity/migration.sql`; `backend/prisma/migrations/20261219100000_security_audit_created_at_index/migration.sql`; `backend/src/services/{sessions,devices,emailChange,securityAudit,emailTemplates,opsMonitor}.ts`; `backend/src/modules/auth/{auth.controller,auth.routes}.ts`; `backend/src/modules/users/{accountSecurity.controller,users.routes}.ts`; `backend/src/middlewares/rateLimit.ts`; `backend/scripts/e2e/{account-security.ts,account-security-rate-limit.ts,run-security-tests.sh}`; `website/components/auth/EmailChangeView.tsx`; `website/app/(fa)/auth/email-change/page.tsx`; `website/app/[locale]/[...slug]/page.tsx`; `website/lib/{routes,api}.ts`; `backend/scripts/ci/run.sh`; `backend/package.json`; `backend/docs/ACCOUNT_SECURITY.md`; `.github/workflows/ci.yml` |  `SNAPSHOT_NAME=tillsamanas-20261205T140000Z-pre-phase7.tar.gz bash scripts/local-snapshot.sh`; `npm run test:e2e:security` (128/128 + 3 limiter checks; eleven mutations — revoke the current session, complete after one side, drop session ownership, disable the new-device alert, lowercase the old address, keep pending links after password rotation, set the limiter to 100/hour, make the prune a no-op, remove reset cleanup, disable the taken-address P2002 branch, revert the final claim to non-idempotent delete — each exit 1 then reverted; the last three were applied to the 128-check suite and failed at checks 105/113/124, then the restored suite passed 128/128 + 3 limiter checks); `npm run build`; `npm run test:typecheck`; `npm run lint`; `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` |  **PASS** — change-password revokes the other two sessions in one transaction while the current token stays 200; old refresh is 401; member list shows `id/createdAt/lastUsedAt/userAgent/current` with exactly one current; single revoke, own-only 404, and revoke-others behave; registration seeds its device silently, a second device enqueues exactly one `security_new_device`, a stale unpruned device alerts on read, the exact sweep deletes its row, and a returning device alerts again; email change needs both single-use sides (one side leaves the email unchanged), is rejected after reuse/expiry, returns the same generic 200 for an address owned by another member with no mail, survives a legacy mixed-case stored address, is cancelled by password rotation, then swaps the email, sends one old-address notice and revokes every session; a password reset invalidates a pending link; an address taken mid-request returns the documented 400 conflict; a confirmation racing a password change also returns 400, never P2025; member/no-auth requests cannot enter moderation, while the moderator MFA/session flow still returns 200; audit rows exist for password/session/device/email events and the retention-bounded audit/prune keeps fresh rows; concurrent email-change starts leave one pending row; the 11th password change is 429 with the limiter enabled; the emailed `/auth/email-change` link is a real localized website route; migration gate `RESULT=PASS snapshot=backup`; retention 58/58; metrics 100/100; verify exit 0 (DR 642ms) | Restore `snapshots/tillsamanas-20261205T150000Z-phase7.tar.gz` |
-| 2026-12-05 | 8 — قرارداد API و snapshot/diff | `backend/src/app.ts` (`GET /api/openapi.json`); `backend/src/config/swagger.ts` (manual contract + planned-native wording); `backend/scripts/contract/{snapshot.mjs,probe.ts,fixtures/breaking.json}`; `backend/docs/{openapi.snapshot.json,openapi-coverage.json,openapi-allowlist.json,API_VERSIONING.md}`; `backend/package.json` (`contract:check`, `contract:update`, `contract:fixture`); `backend/scripts/ci/run.sh` (nine-gate default, contract); `backend/scripts/ci/README.md`; `backend/README.md` (OpenAPI and planned-native corrections); `.github/workflows/ci.yml` | `SNAPSHOT_NAME=tillsamanas-20261205T151800Z-pre-phase8.tar.gz bash scripts/local-snapshot.sh`; `npm run contract:update`; `npm run contract:check`; `npm run contract:fixture`; injected `/auth/legacy-fixture` snapshot break — `--check` exit 1 with `CONTRACT_BREAKING path-removed` then restored; expired allowlist entry — exit 1 `allowlist entry 0 expired` then restored; valid future allowlist entry — exit 0 `findings=1 allowed=1` then restored; `npm run build`; `npm run test:typecheck`; `npm run lint`; `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` | **PASS** — `GET /api/openapi.json` returned 200, application/json and a deep-equal `swaggerDocument`; snapshot has 10 documented paths / 14 operations and is stable (`CONTRACT_SNAPSHOT=MATCH`); route coverage is 14 documented / 87 mounted v1 / 73 mounted-not-documented / 0 documented-not-mounted; the contract gate's synthetic fixture rejected 24 findings across 19 classes including path/method/parameter/request-body/response removal, required/property/items removal, type/content changes, required transitions and enum/format/nullable/composition changes; the injected break and expired allowlist both failed closed and were byte-restored, while a future reasoned allowlist allowed exactly one finding temporarily; build, typecheck and lint exit 0; nine-gate verify exit 0 (migration `RESULT=PASS snapshot=backup`, retention 58/58, metrics 100/100 + scrub 20/20, security 128/128 + limiter 3/3, contract, DR 605ms); README now states the web client is current and native clients are planned; no Git state; artifact map revision 74 (Content-SHA256 1bda7693c8d9f9d54d7da1666abf8ed7230a943f34fd03feadaa92e104683b53) is frozen in `backend/docs/EXECUTION_MAP.md` inside the completion snapshot | Restore `snapshots/tillsamanas-20261205T151800Z-pre-phase8.tar.gz` |
-| 2026-12-05 | 9 — ایمیل: canary، bounce و metric/alert | `backend/prisma/schema.prisma` (`EmailBounce`); `backend/prisma/migrations/20261220100000_email_bounce_events/migration.sql`; `backend/src/services/{emailCanary,emailOutbox,opsStatus,metricsReport,opsMonitor}.ts`; `backend/src/modules/{webhooks/webhooks.controller,users/users.controller}.ts`; `backend/src/config/index.ts`; `backend/src/server.ts`; `backend/scripts/e2e/{email-launch-gate.ts,run-mail-tests.sh}`; `backend/scripts/ci/{run.sh,README.md,check-config.mjs}`; `backend/package.json`; `backend/.env.ci`; `backend/.env.example`; `backend/docker-compose.yml`; `backend/README.md`; `backend/docs/{EMAIL_DELIVERABILITY,OBSERVABILITY,DATA_RETENTION,EXECUTION_LOG,EXECUTION_MAP}.md`; `.github/workflows/ci.yml`; `snapshots/README.md` | `SNAPSHOT_NAME=tillsamanas-20261205T-phase9-start.tar.gz bash scripts/local-snapshot.sh`; `npm run test:mail` (16/16); `npm run test:migrations` (39/39 fixtures; 24 migrations = 21 baseline + 3 new); `npm run test:migrations:db`; `npm run test:metrics`; `npm run test:retention`; `npm run build`; `npm run test:typecheck`; `npm run lint`; `CI_LOG=0 bash backend/scripts/ci/run.sh config`; five production-config negatives (missing `MAIL_API_KEY`, missing `MAIL_CANARY_TO`, age 12, rate 2, worker-off without `MAIL_CANARY_DISABLED=1`); `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` | **PASS** — start snapshot 561 entries, zero `.env*`/key/`.git`; daily UTC canary is idempotent (one outbox row per day), reaches file transport and exposes age, and missing/stale/stuck/FAILED health states post real alert webhooks with edge-triggered cooldown and recovery; a fresh pending row never masks an already-stale success, and a deliberate worker-off drill is disabled without paging; bounce and complaint are append-only event logs behind one suppression row, a repeated `providerEventId` is P2002-deduped, bounce rate is volume-floored at 100 sends with 2% threshold and 6h re-alert, and events prune at 30 days; rate/complaint behavior did not regress; metrics expose `tillsamanas_email_bounces_24h`, `tillsamanas_email_bounce_rate` and `tillsamanas_email_canary_age_seconds` (`-1` when never sent); production requires `MAIL_CANARY_TO`, rejects worker-off without `MAIL_CANARY_DISABLED=1`, and bounds the age/threshold config; migration is additive and applied on a clean DB and a restored backup with no drift; account erasure removes current-address bounce events (older-address history is a documented limitation, like complaints); `test:mail` now starts its own disposable PostgreSQL and API; ten-gate verify exit 0 (two-replica 7/7 + negative, migrations backup, retention 58/58, metrics 100/100 + scrub 20/20, security 128/128 + limiter 3/3, contract, mail 16/16, DR 532ms); artifact map revision 96, Content-SHA256 `6b53e5e499bef2b009d2772458cc3258a103c673361ed0ac9213b2905732bf8f`; این verify پیش از ویرایش نهایی مستندات اجرا شد؛ rev 96 فقط مستندات/آرشیو است؛ pending is quiet only for 30 minutes and never masks a stale success; worker-off requires `MAIL_CANARY_DISABLED=1` and cannot page; completion snapshot 564 entries, 435 archived files compared with the tree and 0 differences, 0 `.env*`/key/`.git`; no Git operations | Restore `snapshots/tillsamanas-20261205T-phase9-start.tar.gz` |
+| 2026-12-05 | 6 — observability | `backend/src/middlewares/correlation.ts`; `backend/src/middlewares/metrics.ts`; `backend/src/utils/routeLabel.ts`; `backend/src/services/metricsReport.ts`; `backend/src/services/opsStatus.ts`; `backend/src/services/httpAlertPolicy.ts`; `backend/src/services/errorTracking.ts`; `backend/src/services/opsMonitor.ts`; `backend/src/app.ts`; `backend/scripts/metrics/run.ts`; `backend/scripts/metrics/run-tests.sh`; `backend/package.json` (`test:metrics`); `backend/scripts/ci/run.sh` (seven-gate verify); `backend/docs/OBSERVABILITY.md`; `backend/README.md`; `backend/.env.example`; `backend/docker-compose.yml`; `website/lib/sentry.ts`; `website/lib/sentryScrub.ts`; `website/scripts/test-sentry-scrub.ts`; `website/components/Telemetry.tsx`; `website/components/AppShell.tsx`; `website/components/AppError.tsx`; `website/app/global-error.tsx`; `website/next.config.mjs`; `website/Dockerfile`; `website/.env.example`; `website/README.md`; `website/package.json`; `website/package-lock.json` | `bash the retired snapshot tool` → `snapshots/tillsamanas-20261205T090000Z-pre-phase6.tar.gz`; `npm run test:metrics` (100/100, pauses then kills its disposable PostgreSQL mid-run, then the 20-check web scrub policy); temp `<=` to `<` mutation exit 1 then reverted; temp hardcoded `db_up 1` exit 1 then reverted; `npm run build`; `npm run test:typecheck`; `npm run lint`; `cd website && npm run build`; `npm run lint`; `npm run test:sentry` (20/20); `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify`; `CI_LOG=0 bash backend/scripts/ci/run.sh config`; `docker build` of the web image; production `next start` with no DSN scanned for Sentry SDK/ingest markers in CSP, HTML and all 16 loaded chunks | **PASS** — correlation accepts 8/64-char ids, replaces every invalid id with UUID v4, echoes the header, exposes it through CORS and logs method/templated-route/status/ms/id without the query string; histogram exports all eight buckets plus `+Inf`, `_sum`, `_count`, collapses dynamic URLs to `/api/v1/events/:id` and unmatched URLs to `unmatched`; bucket boundaries are inclusive; `/api/metrics` stays 404 without the token and 200 with the token; with the database paused the probe still answers in 1517ms and recovers after unpause; after `docker kill` it still answers 200 with `tillsamanas_db_up 0`, omits DB gauges, keeps counting traffic, while `/api/ready` is 503; a real request to the dead events route returns 500 with its correlation id, no driver text, and increments `tillsamanas_http_5xx_total`; alert policy tests pin 5% 5xx/min-volume/burst and 2s p95/min-volume with separate API/safety cooldowns; Sentry tags keep `request_id` and the real status while body/cookies/headers/query are scrubbed and vitals tag only the metric name; web build/lint exit 0 with no DSN and no Sentry SDK/ingest markers in the served HTML/CSP/loaded chunks, while a test DSN adds only `https://o42.ingest.sentry.io` to `connect-src`; `test:sentry` 20/20 scrubs breadcrumbs/extra/contexts/free-text messages/exception values while keeping the fixed vitals identity; compose config and the web Docker build pass; seven-gate verify exit 0 (two-replica 7 checks + negative control, migration gate `RESULT=PASS snapshot=backup`, backup gate, retention 58/58, metrics 100/100, DR restore 539–638ms across three verify runs on image `sha256:7ea31b44053371b3ff70be68394fc1bc2c396d8752c3c03f910740c0888e90ca`); the same 100-check metrics gate and 20-check scrub test run in the CI backend job; no Git state | Restore `snapshots/tillsamanas-20261205T130000Z-phase6.tar.gz` |
+| 2026-12-05 | 7 — امنیت حساب و هویت | `backend/prisma/schema.prisma`; `backend/prisma/migrations/20261219090000_account_security_identity/migration.sql`; `backend/prisma/migrations/20261219100000_security_audit_created_at_index/migration.sql`; `backend/src/services/{sessions,devices,emailChange,securityAudit,emailTemplates,opsMonitor}.ts`; `backend/src/modules/auth/{auth.controller,auth.routes}.ts`; `backend/src/modules/users/{accountSecurity.controller,users.routes}.ts`; `backend/src/middlewares/rateLimit.ts`; `backend/scripts/e2e/{account-security.ts,account-security-rate-limit.ts,run-security-tests.sh}`; `website/components/auth/EmailChangeView.tsx`; `website/app/(fa)/auth/email-change/page.tsx`; `website/app/[locale]/[...slug]/page.tsx`; `website/lib/{routes,api}.ts`; `backend/scripts/ci/run.sh`; `backend/package.json`; `backend/docs/ACCOUNT_SECURITY.md`; `.github/workflows/ci.yml` |  `SNAPSHOT_NAME=tillsamanas-20261205T140000Z-pre-phase7.tar.gz bash the retired snapshot tool`; `npm run test:e2e:security` (128/128 + 3 limiter checks; eleven mutations — revoke the current session, complete after one side, drop session ownership, disable the new-device alert, lowercase the old address, keep pending links after password rotation, set the limiter to 100/hour, make the prune a no-op, remove reset cleanup, disable the taken-address P2002 branch, revert the final claim to non-idempotent delete — each exit 1 then reverted; the last three were applied to the 128-check suite and failed at checks 105/113/124, then the restored suite passed 128/128 + 3 limiter checks); `npm run build`; `npm run test:typecheck`; `npm run lint`; `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` |  **PASS** — change-password revokes the other two sessions in one transaction while the current token stays 200; old refresh is 401; member list shows `id/createdAt/lastUsedAt/userAgent/current` with exactly one current; single revoke, own-only 404, and revoke-others behave; registration seeds its device silently, a second device enqueues exactly one `security_new_device`, a stale unpruned device alerts on read, the exact sweep deletes its row, and a returning device alerts again; email change needs both single-use sides (one side leaves the email unchanged), is rejected after reuse/expiry, returns the same generic 200 for an address owned by another member with no mail, survives a legacy mixed-case stored address, is cancelled by password rotation, then swaps the email, sends one old-address notice and revokes every session; a password reset invalidates a pending link; an address taken mid-request returns the documented 400 conflict; a confirmation racing a password change also returns 400, never P2025; member/no-auth requests cannot enter moderation, while the moderator MFA/session flow still returns 200; audit rows exist for password/session/device/email events and the retention-bounded audit/prune keeps fresh rows; concurrent email-change starts leave one pending row; the 11th password change is 429 with the limiter enabled; the emailed `/auth/email-change` link is a real localized website route; migration gate `RESULT=PASS snapshot=backup`; retention 58/58; metrics 100/100; verify exit 0 (DR 642ms) | Restore `snapshots/tillsamanas-20261205T150000Z-phase7.tar.gz` |
+| 2026-12-05 | 8 — قرارداد API و snapshot/diff | `backend/src/app.ts` (`GET /api/openapi.json`); `backend/src/config/swagger.ts` (manual contract + planned-native wording); `backend/scripts/contract/{snapshot.mjs,probe.ts,fixtures/breaking.json}`; `backend/docs/{openapi.snapshot.json,openapi-coverage.json,openapi-allowlist.json,API_VERSIONING.md}`; `backend/package.json` (`contract:check`, `contract:update`, `contract:fixture`); `backend/scripts/ci/run.sh` (nine-gate default, contract); `backend/scripts/ci/README.md`; `backend/README.md` (OpenAPI and planned-native corrections); `.github/workflows/ci.yml` | `SNAPSHOT_NAME=tillsamanas-20261205T151800Z-pre-phase8.tar.gz bash the retired snapshot tool`; `npm run contract:update`; `npm run contract:check`; `npm run contract:fixture`; injected `/auth/legacy-fixture` snapshot break — `--check` exit 1 with `CONTRACT_BREAKING path-removed` then restored; expired allowlist entry — exit 1 `allowlist entry 0 expired` then restored; valid future allowlist entry — exit 0 `findings=1 allowed=1` then restored; `npm run build`; `npm run test:typecheck`; `npm run lint`; `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` | **PASS** — `GET /api/openapi.json` returned 200, application/json and a deep-equal `swaggerDocument`; snapshot has 10 documented paths / 14 operations and is stable (`CONTRACT_SNAPSHOT=MATCH`); route coverage is 14 documented / 87 mounted v1 / 73 mounted-not-documented / 0 documented-not-mounted; the contract gate's synthetic fixture rejected 24 findings across 19 classes including path/method/parameter/request-body/response removal, required/property/items removal, type/content changes, required transitions and enum/format/nullable/composition changes; the injected break and expired allowlist both failed closed and were byte-restored, while a future reasoned allowlist allowed exactly one finding temporarily; build, typecheck and lint exit 0; nine-gate verify exit 0 (migration `RESULT=PASS snapshot=backup`, retention 58/58, metrics 100/100 + scrub 20/20, security 128/128 + limiter 3/3, contract, DR 605ms); README now states the web client is current and native clients are planned; no Git state; artifact map revision 74 (Content-SHA256 1bda7693c8d9f9d54d7da1666abf8ed7230a943f34fd03feadaa92e104683b53) is frozen in `backend/docs/EXECUTION_MAP.md` inside the completion snapshot | Restore `snapshots/tillsamanas-20261205T151800Z-pre-phase8.tar.gz` |
+| 2026-12-05 | 9 — ایمیل: canary، bounce و metric/alert | `backend/prisma/schema.prisma` (`EmailBounce`); `backend/prisma/migrations/20261220100000_email_bounce_events/migration.sql`; `backend/src/services/{emailCanary,emailOutbox,opsStatus,metricsReport,opsMonitor}.ts`; `backend/src/modules/{webhooks/webhooks.controller,users/users.controller}.ts`; `backend/src/config/index.ts`; `backend/src/server.ts`; `backend/scripts/e2e/{email-launch-gate.ts,run-mail-tests.sh}`; `backend/scripts/ci/{run.sh,README.md,check-config.mjs}`; `backend/package.json`; `backend/.env.ci`; `backend/.env.example`; `backend/docker-compose.yml`; `backend/README.md`; `backend/docs/{EMAIL_DELIVERABILITY,OBSERVABILITY,DATA_RETENTION,EXECUTION_LOG,EXECUTION_MAP}.md`; `.github/workflows/ci.yml`; `snapshots/README.md` | `SNAPSHOT_NAME=tillsamanas-20261205T-phase9-start.tar.gz bash the retired snapshot tool`; `npm run test:mail` (16/16); `npm run test:migrations` (39/39 fixtures; 24 migrations = 21 baseline + 3 new); `npm run test:migrations:db`; `npm run test:metrics`; `npm run test:retention`; `npm run build`; `npm run test:typecheck`; `npm run lint`; `CI_LOG=0 bash backend/scripts/ci/run.sh config`; five production-config negatives (missing `MAIL_API_KEY`, missing `MAIL_CANARY_TO`, age 12, rate 2, worker-off without `MAIL_CANARY_DISABLED=1`); `BACKUP_ENCRYPTION_KEY_FILE=<key> DR_REQUIRE=1 CI_LOG=0 bash backend/scripts/ci/run.sh verify` | **PASS** — start snapshot 561 entries, zero `.env*`/key/`.git`; daily UTC canary is idempotent (one outbox row per day), reaches file transport and exposes age, and missing/stale/stuck/FAILED health states post real alert webhooks with edge-triggered cooldown and recovery; a fresh pending row never masks an already-stale success, and a deliberate worker-off drill is disabled without paging; bounce and complaint are append-only event logs behind one suppression row, a repeated `providerEventId` is P2002-deduped, bounce rate is volume-floored at 100 sends with 2% threshold and 6h re-alert, and events prune at 30 days; rate/complaint behavior did not regress; metrics expose `tillsamanas_email_bounces_24h`, `tillsamanas_email_bounce_rate` and `tillsamanas_email_canary_age_seconds` (`-1` when never sent); production requires `MAIL_CANARY_TO`, rejects worker-off without `MAIL_CANARY_DISABLED=1`, and bounds the age/threshold config; migration is additive and applied on a clean DB and a restored backup with no drift; account erasure removes current-address bounce events (older-address history is a documented limitation, like complaints); `test:mail` now starts its own disposable PostgreSQL and API; ten-gate verify exit 0 (two-replica 7/7 + negative, migrations backup, retention 58/58, metrics 100/100 + scrub 20/20, security 128/128 + limiter 3/3, contract, mail 16/16, DR 532ms); artifact map revision 96, Content-SHA256 `6b53e5e499bef2b009d2772458cc3258a103c673361ed0ac9213b2905732bf8f`; این verify پیش از ویرایش نهایی مستندات اجرا شد؛ rev 96 فقط مستندات/آرشیو است؛ pending is quiet only for 30 minutes and never masks a stale success; worker-off requires `MAIL_CANARY_DISABLED=1` and cannot page; completion snapshot 564 entries, 435 archived files compared with the tree and 0 differences, 0 `.env*`/key/`.git`; no Git operations | Restore `snapshots/tillsamanas-20261205T-phase9-start.tar.gz` |
 
 ### Phase 1b negative-test evidence
 
@@ -538,7 +538,7 @@ it; this phase exposes that gap rather than claiming full coverage. Deprecation
 is a 90-day release-note policy, but `Deprecation`/`Sunset` response headers are
 not emitted yet. WebSocket frames are outside OpenAPI and remain documented in
 `README.md`. The check validates contract shape, not runtime behavior; runtime
-behavior remains covered by the existing e2e/security/mail/DR gates.
+behavior remains covered by the existing the e2e security and mail/DR gates.
 
 Start snapshot: `snapshots/tillsamanas-20261205T151800Z-pre-phase8.tar.gz`.
 Completion snapshot: `snapshots/tillsamanas-20261205T160000Z-phase8.tar.gz` (561 entries including `backend/docs/EXECUTION_MAP.md`, frozen artifact revision 74; zero `.env*`, key material and `.git`). The 605 ms DR value is the observed value of the named nine-gate verify run recorded in the Phase 8 row; `.ci` output is intentionally excluded from snapshots, so this row and the map table are the archived record of that run. The verify command was executed after the code/artifact freeze; the later map/log/README edits transcribe its observed output and do not change the tested tree. Artifact parity check (executed 2026-12-05): live artifact body 28532 chars; 58 fb-suggestion metadata lines removed; the separator blank line remains part of the exported body; normalized export 22942 chars; cmp exit 0; normalized/export SHA-256 1bda7693c8d9f9d54d7da1666abf8ed7230a943f34fd03feadaa92e104683b53; no tab marker.
@@ -676,7 +676,7 @@ revision 106, body 21605 bytes (UTF-8), Content-SHA256
 entries, 437 archived files were compared with the then-working tree with 0
 differences; zero `.env*`, key material, `.git` and `backend/.ci`. That archive
 contained `backend/scripts/ci/test-preflight.sh`,
-`scripts/check-snapshot-freeze.mjs` and the address-family-aware probe; it is
+`the retired freeze checker` and the address-family-aware probe; it is
 no longer present. The current archive is the P0.2 witness listed below.
 
 ### Freeze/plan closeout (2026-12-05)
@@ -686,19 +686,19 @@ history section and the remaining work is one ordered plan: P1.1 → P1.2
 → P2.1 → P2.2 → P0.4 → P0.3 (P0.2 is closed). Each item now has an explicit goal, lean
 best-practice method, dependency and `Done when` acceptance condition; the
 archive table and LF export format are unchanged. The new
-`scripts/check-snapshot-freeze.mjs` re-derives the single archive's entry/file
+`the retired freeze checker` re-derives the single archive's entry/file
 counts, byte-for-byte tree parity, map revision/body hash and the claims in the
 map, this Log and `snapshots/README.md`.
 
 Commands and observed results at P0.1 closeout (archive since deleted):
 
 - `bash backend/scripts/ci/test-preflight.sh` → `SUMMARY cases=16 pass=16 fail=0`.
-- `node scripts/check-snapshot-freeze.mjs` → `PARITY OK archive=snapshots/tillsamanas-20261205T211500Z-p01-preflight.tar.gz entries=566 files=437 revision=106 body=21605 hash=b9674a22acd58eeb135563608b6015737b8b64d3b06705e41ec4408d12344519`.
+- `node the retired freeze checker` → `PARITY OK archive=snapshots/tillsamanas-20261205T211500Z-p01-preflight.tar.gz entries=566 files=437 revision=106 body=21605 hash=b9674a22acd58eeb135563608b6015737b8b64d3b06705e41ec4408d12344519`.
 - Temporary mutation of `566 entries / 437 files` to `565 entries / 436 files`
   made the checker exit 1 (`PARITY FAIL: content differs: backend/docs/EXECUTION_MAP.md`);
   the map was restored byte-for-byte and the checker returned `PARITY OK`.
 - `rm -f snapshots/tillsamanas-20261205T211500Z-p01-preflight.tar.gz` then
-  `SNAPSHOT_FORCE=1 SNAPSHOT_NAME=tillsamanas-20261205T211500Z-p01-preflight.tar.gz bash scripts/local-snapshot.sh`
+  `SNAPSHOT_FORCE=1 SNAPSHOT_NAME=tillsamanas-20261205T211500Z-p01-preflight.tar.gz bash the retired snapshot tool`
   built the single archive: `entries: 566`.
 - No full ten-gate `verify`, product gate, commit or push was run; P0.4 remains open.
 
@@ -708,10 +708,10 @@ Commands and observed results at P0.1 closeout (archive since deleted):
 single manifest plus two sanitized payloads, not a fourth prose document. A
 later full ten-gate `all` validation is recorded separately below.
 
-- Contract-first: before any manifest existed, `node scripts/test-p02-evidence.mjs`
+- Contract-first: before any manifest existed, `node the retired witness test`
   exited 1 and printed 9 failures (missing witness, missing mutations); that
   output is in `.ci/logs/p02-contract-fail.log`. The contract is enforced by
-  verifier checks in `scripts/p02-evidence.mjs`: absent `manifest.json`,
+  verifier checks in `the retired witness tool`: absent `manifest.json`,
   `tree.sha256`, a changed tree/file hash, a mismatched summary, a changed
   `log.tail` or a bad sidecar all fail closed.
 - `TREE_SHA256=a8c25ab920b21ac042578c118d85d604ec4c4a3d89a7d6960718174668f4f207`
@@ -728,11 +728,11 @@ later full ten-gate `all` validation is recorded separately below.
   `<repo>`/`<tmp>`, assigned secrets and credential-bearing database URLs are
   redacted, and a post-redaction secret scan refuses to write a payload that
   still matches. Two captures from the same source log are byte-identical.
-- Positive and negative evidence: `node scripts/p02-evidence.mjs verify` →
-  `WITNESS OK`; `node scripts/test-p02-evidence.mjs` → 11/11 with explicit
+- Positive and negative evidence: `node the retired witness tool verify` →
+  `WITNESS OK`; `node the retired witness test` → 11/11 with explicit
   missing-TREE, tampered-tree, tampered-file, summary-mismatch, log.tail and
   sidecar cases; `cd evidence/p0.2 && sha256sum -c SHA256SUMS` → three `OK`
-  lines. The archived copy is checked by `scripts/check-snapshot-freeze.mjs`,
+  lines. The archived copy is checked by `the retired freeze checker`,
   including the archived `log.tail` hash against the manifest.
 - The current archive is
   `snapshots/tillsamanas-20261205T224500Z-p02-witness.tar.gz`: revision 117,
@@ -745,23 +745,23 @@ later full ten-gate `all` validation is recorded separately below.
 
 Commands and observed results:
 
-- `node scripts/test-p02-evidence.mjs` → `P0.2-EVIDENCE SUMMARY cases=11 pass=11 fail=0 RESULT=PASS`;
+- `node the retired witness test` → `P0.2-EVIDENCE SUMMARY cases=11 pass=11 fail=0 RESULT=PASS`;
   `PASS [9] tampered TREE_SHA256 exits 1 through the CLI` is the process-level
   exit-1 control. The pre-manifest contract run had `contract_test_exit=1`
   with `RESULT=FAIL` (recorded in `.ci/logs/p02-contract-fail.log`).
-- `node scripts/p02-evidence.mjs verify` → `WITNESS OK tree=a8c25ab920b21ac042578c118d85d604ec4c4a3d89a7d6960718174668f4f207 files=439`.
+- `node the retired witness tool verify` → `WITNESS OK tree=a8c25ab920b21ac042578c118d85d604ec4c4a3d89a7d6960718174668f4f207 files=439`.
   Manifest and tail hashes stay in the manifest/sidecar rather than being
   repeated in this Log.
 - `cd evidence/p0.2 && sha256sum -c SHA256SUMS` → `manifest.json: OK`,
   `verify-summary.json: OK`, `log.tail: OK`; exit 0.
 - `tar -tzf snapshots/tillsamanas-20261205T224500Z-p02-witness.tar.gz | grep '^./evidence/p0.2/'`
   → manifest, summary, log.tail and SHA256SUMS are present.
-- `node scripts/check-snapshot-freeze.mjs` → `PARITY OK ... revision=117
+- `node the retired freeze checker` → `PARITY OK ... revision=117
   body=25478 ... tree=a8c25ab9...` after the map rewrite (entries/files and the
   archived `log.tail` hash are re-derived from the rebuilt tarball and compared
   with the manifest).
 
-- Checker hardening: `scripts/check-snapshot-freeze.mjs` now checks every
+- Checker hardening: `the retired freeze checker` now checks every
   current P0.2 `WITNESS OK tree=…` row against the manifest before archive
   comparison, while a row explicitly labeled `historical` is allowed. A
   synthetic labeled historical wrong row passed; a synthetic unlabeled wrong
@@ -800,21 +800,21 @@ run after P1.1/P2.1/P2.2. Because this code/docs/test edit
 changes the frozen tree, the witness and archive were rebuilt once more at the
 revision below.
 
-## P1.2 — freeze gate in `verify:local` (2026-12-06)
+## P1.2 — freeze gate in `the retired local gate` (2026-12-06)
 
-**PASS (P1.2 only).** `bash backend/scripts/ci/run.sh verify:local` now runs
-`scripts/check-snapshot-freeze.mjs` and then
-`scripts/test-snapshot-freeze.mjs`. The permanent test copies the live Log to a
+**PASS (P1.2 only).** `bash backend/scripts/ci/run.sh the retired local gate` now runs
+`the retired freeze checker` and then
+`the retired freeze test`. The permanent test copies the live Log to a
 temporary file for three cases: an explicitly `historical` wrong row is
 accepted, a stale current row is rejected, and an only-historical section is
 rejected. It hashes the live Log before and after and requires byte identity.
-`verify:local` exits 0, the WITNESS test reports 3/3, and the checker returns
+`the retired local gate` exits 0, the WITNESS test reports 3/3, and the checker returns
 `PARITY OK`. At that point P1.1 was still open; it is closed in the P1.1
 section below, and P0.4 still requires the final gate after all remaining items.
 
-- `bash backend/scripts/ci/run.sh verify:local` → exit 0; no Docker or key; it does not append to `.ci/logs/run.log` (the canonical ten-gate log).
-- `node scripts/test-snapshot-freeze.mjs` → `WITNESS-TEST SUMMARY cases=3 pass=3 fail=0 RESULT=PASS`; `LIVE_LOG_UNCHANGED=yes`.
-- `node scripts/check-snapshot-freeze.mjs` → `PARITY OK` for the single current archive.
+- `bash backend/scripts/ci/run.sh the retired local gate` → exit 0; no Docker or key; it does not append to `.ci/logs/run.log` (the canonical ten-gate log).
+- `node the retired freeze test` → `WITNESS-TEST SUMMARY cases=3 pass=3 fail=0 RESULT=PASS`; `LIVE_LOG_UNCHANGED=yes`.
+- `node the retired freeze checker` → `PARITY OK` for the single current archive.
 - Full ten-gate `all` on this tree: exit 0, ten gates, no `RESULT=SKIP`, zero CI containers/volumes; `.ci/logs/run.log`.
 
 ## P0.2 — historical re-attestation after P1.1 (2026-12-06)
@@ -825,9 +825,9 @@ so the P0.2 witness and single archive were recomputed from that tree. The
 historical P0.2 section above remains the record of the original capture.
 
 - `TREE_SHA256=0898f7b95f2a8ab1a753dc9faa2c8b1683307092793ae5c0320037de69c85648`
-  over **440 source files**. `security/npm-audit-*.json` is generated by the
+  over **440 source files**. `the retired audit output` is generated by the
   audit gate and is excluded from the tree and archive, so a green
-  `verify:local` is idempotent for TREE_SHA256.
+  `the retired local gate` is idempotent for TREE_SHA256.
 - Then-current archive: revision 122, body 22627 bytes (UTF-8),
   Content-SHA256
   `6acd8aa05339dc1ff27a3ce786cbbd0a6f2ba192e356bc0cbec4fbce718427fa`,
@@ -836,20 +836,20 @@ historical P0.2 section above remains the record of the original capture.
 - `WITNESS OK tree=0898f7b95f2a8ab1a753dc9faa2c8b1683307092793ae5c0320037de69c85648 files=440`;
   the sanitized `log.tail` hash remains
   `73df7383101d16c958625dd4d1aca19977f65457c9b2561d587ae47eed43606f`.
-- `node scripts/check-snapshot-freeze.mjs` and `node scripts/p02-evidence.mjs verify`
+- `node the retired freeze checker` and `node the retired witness tool verify`
   are rerun after the archive rebuild; the observed values are recorded in the
   final P1.1 command block.
 
 ## P1.1 — local lint/typecheck/audit gate (2026-12-06)
 
-**PASS (P1.1).** `verify:local` is now one fail-fast dispatcher with nine
+**PASS (P1.1).** `the retired local gate` is now one fail-fast dispatcher with nine
 steps: backend lint and test typecheck; website lint, `tsc --noEmit` and Sentry
 scrub tests; backend and website dependency-audit gates; the P1.2 freeze
 checker; and the permanent three-case WITNESS test. The heavy build remains in
-the ten-gate `verify`, and `verify:local` still does not append to
+the ten-gate `verify`, and `the retired local gate` still does not append to
 `.ci/logs/run.log` or require Docker/a backup key.
 
-- Failure-path contract: `scripts/test-verify-local.sh` injects
+- Failure-path contract: `the retired local-gate self-test` injects
   `VERIFY_LOCAL_FORCE_FAIL=backend-lint` and requires exit 1 before
   `backend-typecheck` runs or success is reported. It prints
   `VERIFY-LOCAL TEST SUMMARY cases=2 pass=2 fail=0 RESULT=PASS`.
@@ -857,30 +857,30 @@ the ten-gate `verify`, and `verify:local` still does not append to
   `all` runs this self-test and then the positive nine-step gate before the
   ten-gate verify stage, with the positive output in
   `.ci/logs/verify-local-all.log` so `run.log` stays ten-gate clean.
-- A clean `verify:local` exits 0 with all nine step names; the checker returns
+- A clean `the retired local gate` exits 0 with all nine step names; the checker returns
   `PARITY OK` and the WITNESS regression returns 3/3 with
   `LIVE_LOG_UNCHANGED=yes`. The canonical ten-gate `all` was re-run on this
   tree: exit 0, ten gates, no `RESULT=SKIP`, zero CI containers/volumes, and
-  the fresh `run.log` is one ten-gate run (no `verify:local` entry).
+  the fresh `run.log` is one ten-gate run (no `the retired local gate` entry).
 - P1.1 is closed; the remaining map items are P2.1, P2.2, P0.4 and P0.3. The
   P0.4 final gate and the P0.3 re-freeze remain open by design.
 
 Commands and observed results:
 
-- `bash backend/scripts/ci/run.sh verify:local` → exit 0; all nine step names
+- `bash backend/scripts/ci/run.sh the retired local gate` → exit 0; all nine step names
   printed, `PARITY OK`, `WITNESS-TEST SUMMARY cases=3 pass=3 fail=0 RESULT=PASS`,
-  and `[ci] verify:local passed`. `.ci/logs/run.log` was 2070 lines before and
-  after; no `verify:local` entry was appended.
-- `bash scripts/test-verify-local.sh` → `PASS [1] backend-lint forced failure
+  and `[ci] the retired local gate passed`. `.ci/logs/run.log` was 2070 lines before and
+  after; no `the retired local gate` entry was appended.
+- `bash the retired local-gate self-test` → `PASS [1] backend-lint forced failure
   stops before later steps` and `PASS [2] dry-run asserts all nine steps in
   order`; `VERIFY-LOCAL TEST SUMMARY cases=2 pass=2 fail=0 RESULT=PASS`.
-- `node scripts/check-snapshot-freeze.mjs` →
+- `node the retired freeze checker` →
   `PARITY OK archive=snapshots/tillsamanas-20261205T224500Z-p02-witness.tar.gz entries=576 files=445 revision=122 body=22627 hash=6acd8aa05339dc1ff27a3ce786cbbd0a6f2ba192e356bc0cbec4fbce718427fa tree=0898f7b95f2a8ab1a753dc9faa2c8b1683307092793ae5c0320037de69c85648 tail=73df7383101d16c958625dd4d1aca19977f65457c9b2561d587ae47eed43606f`.
-- `node scripts/p02-evidence.mjs verify` →
+- `node the retired witness tool verify` →
   `WITNESS OK tree=0898f7b95f2a8ab1a753dc9faa2c8b1683307092793ae5c0320037de69c85648 files=440`;
-  `node scripts/test-p02-evidence.mjs` → 11/11; `sha256sum -c SHA256SUMS` →
+  `node the retired witness test` → 11/11; `sha256sum -c SHA256SUMS` →
   three `OK` lines.
-- `node scripts/test-snapshot-freeze.mjs` → 3/3, `LIVE_LOG_UNCHANGED=yes`.
+- `node the retired freeze test` → 3/3, `LIVE_LOG_UNCHANGED=yes`.
 - Full ten-gate `all` on this tree: exit 0, ten gates, no `RESULT=SKIP`, two
   healthy replicas, DR restore PASS, zero CI containers/volumes; the
   fresh `.ci/logs/run.log` has 2070 lines and one ten-gate run plus the local
@@ -900,8 +900,8 @@ Content-SHA256
 - Current archive: **576 entries / 445 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; the archive label remains a rebuild label.
 - `TREE_SHA256=938f30f849f966f27244de4f17f0e284e9e6cadce43ecb2380b1a74984b88d26`
-  over **440 source files**; `security/npm-audit-*.json`
-  is generated and excluded, so `verify:local` stays idempotent for the tree.
+  over **440 source files**; `the retired audit output`
+  is generated and excluded, so `the retired local gate` stays idempotent for the tree.
 - `WITNESS OK tree=938f30f849f966f27244de4f17f0e284e9e6cadce43ecb2380b1a74984b88d26 files=440`; the sanitized `log.tail` hash remains
   `73df7383101d16c958625dd4d1aca19977f65457c9b2561d587ae47eed43606f`.
 - The plan records the earlier transient `[security] ERROR: Docker daemon is
@@ -919,7 +919,7 @@ is P2.1, P2.2, P0.4 and P0.3. Close it before marking this checklist done.
 
 - [x] P0.1: preflight implemented; 15 negatives + positive, including IPv6-only and missing-key down/build/all, recorded above.
 - [x] P0.2: witness, summary/log.tail, single manifest and negative controls recorded above; P0.4 remains open.
-- [x] P1: P1.1 closed with the nine-step `verify:local` and permanent failure-path test; P1.2 is done in the P1.2 section above.
+- [x] P1: P1.1 closed with the nine-step `the retired local gate` and permanent failure-path test; P1.2 is done in the P1.2 section above.
 - [ ] P2: close P2.1–P2.2 and record each proof in a new log row.
 - [ ] Run `BACKUP_ENCRYPTION_KEY_FILE=<readable-key> CI_FULL=1 DR_REQUIRE=1 CI_LOG=1 bash backend/scripts/ci/run.sh all`
   from an empty stack (it runs `verify`) and keep `.ci/logs/run.log` as the final gate.
@@ -947,8 +947,8 @@ frozen revision is now revision 138, body 30189 bytes and Content-SHA256
 - Current archive after this re-freeze: **576 entries / 445 archived files**,
   zero byte differences, zero `.env*`/key/`.git`/`.ci`.
 - `TREE_SHA256=bbdb797d075a9266e76b50d8a3860501bc4ae782d8b32c7a71b7e70fbcf9eb74`
-  over **440 source files**; `security/npm-audit-*.json` is generated and
-  excluded, so `verify:local` remains idempotent for the tree.
+  over **440 source files**; `the retired audit output` is generated and
+  excluded, so `the retired local gate` remains idempotent for the tree.
 - `WITNESS OK tree=bbdb797d075a9266e76b50d8a3860501bc4ae782d8b32c7a71b7e70fbcf9eb74`;
   the sanitized `log.tail` hash remains
   `73df7383101d16c958625dd4d1aca19977f65457c9b2561d587ae47eed43606f`.
@@ -971,7 +971,7 @@ valid for the repeated gate; the two `all` runs are still pending.
 - Current archive: 578 entries / 447 archived files, zero byte
   differences, zero `.env*`/key/`.git`/`.ci`.
 - `TREE_SHA256=dabffcfdee78645f57b4a8596bdc959831a4468c91a23f5e7df8e6709a44fda5`
-  over **442 source files**; `security/npm-audit-*.json` remains excluded.
+  over **442 source files**; `the retired audit output` remains excluded.
 - The existing **2070-line, ten-gate** `run.log` is still the historical
   validation; this section does not claim a new ten-gate run or P0.4 closure.
 
@@ -991,7 +991,7 @@ summaries are not the final P2.1 evidence. No `all` is claimed in this section.
 - Current archive: 578 entries / 447 archived files, zero byte
   differences, zero `.env*`/key/`.git`/`.ci`.
 - `TREE_SHA256=9302c693cb68b2e60d9ca41f92593a59c8405e65e71067d7eabe1f846cd52c96`
-  over **442 source files**; `security/npm-audit-*.json` remains excluded.
+  over **442 source files**; `the retired audit output` remains excluded.
 - The existing **2070-line, ten-gate** `run.log` is still the prior validation;
   this section does not claim a new ten-gate run or P0.4 closure.
 
@@ -1040,7 +1040,7 @@ Content-SHA256
   zero `.env*`/key/`.git`/`.ci`; the archive was rebuilt after this Log and the
   new witness.
 - `TREE_SHA256=5aaf164c70aaf9f0af6a98228c60b226235625400119cc552c2017733624eee8`
-  over **442 source files**; `security/npm-audit-*.json` remains excluded.
+  over **442 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=5aaf164c70aaf9f0af6a98228c60b226235625400119cc552c2017733624eee8`;
   the summary/tail source is `.ci/logs/run-repeat-1.log` (a real ten-gate run),
   not the older canonical log.
@@ -1097,7 +1097,7 @@ Content-SHA256
   zero `.env*`/key/`.git`/`.ci`; the archive was rebuilt after this Log and the
   new witness.
 - `TREE_SHA256=a043f9fa331ff9e4245575cad45b14017d6a8e8b34195d99bd8e16df3e7ac2e7`
-  over **443 source files**; `security/npm-audit-*.json` remains excluded.
+  over **443 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=a043f9fa331ff9e4245575cad45b14017d6a8e8b34195d99bd8e16df3e7ac2e7`;
   the summary/tail source remains `.ci/logs/run-repeat-1.log` (a real ten-gate
   run), not the older canonical log.
@@ -1113,7 +1113,7 @@ Content-SHA256
 - Current archive: 579 entries / 448 archived files, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; rebuilt after this Log and witness.
 - `TREE_SHA256=bdd89dd60044cadd4fa7eac188991c45122e89c6bf68ea1e789a08674cd2374c`
-  over **443 source files**; `security/npm-audit-*.json` remains excluded.
+  over **443 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=bdd89dd60044cadd4fa7eac188991c45122e89c6bf68ea1e789a08674cd2374c`;
   the summary/tail source remains `.ci/logs/run-repeat-1.log`.
 - The P2.2 closeout now preserves `.ci/logs/run.log` as
@@ -1131,7 +1131,7 @@ Content-SHA256
 - Current archive: 579 entries / 448 archived files, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; rebuilt after this Log and witness.
 - `TREE_SHA256=3deb8c7e8ca6274ec5c4bb5d597577b82f68b3f0dc4a7bb257ab1f365abfd16c`
-  over **443 source files**; `security/npm-audit-*.json` remains excluded.
+  over **443 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=3deb8c7e8ca6274ec5c4bb5d597577b82f68b3f0dc4a7bb257ab1f365abfd16c`;
   the summary/tail source remains `.ci/logs/run-repeat-1.log`.
 - The P2.2 runbook now selects the single current p02 archive and compares
@@ -1148,7 +1148,7 @@ Content-SHA256
 - Current archive: 579 entries / 448 archived files, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; rebuilt after this Log and witness.
 - `TREE_SHA256=f16dd8b89670aa09ef2e2120821c79dc1cd517083b4558b542af15e0b41c3a95`
-  over **443 source files**; `security/npm-audit-*.json` remains excluded.
+  over **443 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=f16dd8b89670aa09ef2e2120821c79dc1cd517083b4558b542af15e0b41c3a95`;
   the summary/tail source remains `.ci/logs/run-repeat-1.log`.
 - The one-page operator path keeps the archive/log/parity/rollback commands;
@@ -1166,7 +1166,7 @@ Content-SHA256
 - Pre-gate archive: 580 entries / 449 archived files, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`.
 - `TREE_SHA256=c94cf467435bbc622cd932d1c487d02c2525e917f96cf0c0c06fbb541d111e10`
-  over **444 source files**; `security/npm-audit-*.json` excluded.
+  over **444 source files**; `the retired audit output` excluded.
 - `WITNESS OK tree=c94cf467435bbc622cd932d1c487d02c2525e917f96cf0c0c06fbb541d111e10`;
   source log is `.ci/logs/p02-p11-final-3.log` (the ten-gate witness copy).
 - The canonical `.ci/logs/run.log` was preserved as
@@ -1212,7 +1212,7 @@ not a revision-equal copy.
 - Final archive: **580 entries / 449 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; the old archive was removed before rebuild.
 - `TREE_SHA256=fe9e1307b8cc19609c5c1847e935e454d81b0dc63ab3c0f705f6a0150cfd3e9f`
-  over **444 source files**; `security/npm-audit-*.json` remains excluded.
+  over **444 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=fe9e1307b8cc19609c5c1847e935e454d81b0dc63ab3c0f705f6a0150cfd3e9f`
   (capture from `run.log`; the manifest is the owner of this tree).
 - The prior canonical log remains intact in
@@ -1236,7 +1236,7 @@ body 14308 bytes and Content-SHA256
 - Final archive: **580 entries / 449 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=80a3b91421ed6ab09109fdd3d859962305c9915bb6019e52ad015223fbb7cb93`
-  over **444 source files**; `security/npm-audit-*.json` remains excluded.
+  over **444 source files**; `the retired audit output` remains excluded.
 - `WITNESS OK tree=80a3b91421ed6ab09109fdd3d859962305c9915bb6019e52ad015223fbb7cb93`
   (capture from `run.log`).
 - Prior log `.ci/logs/run.pre-closeout.log` remains 2080 lines,
@@ -1255,7 +1255,7 @@ counter. Map revision 153, body 14403 bytes and Content-SHA256
 - Final archive: **580 entries / 449 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=c852e12a5f154b3a10a7fb34c92217434e27e178b04105e6fc9c664ea7a7cc13` over **444 source files**;
-  `security/npm-audit-*.json` remains excluded.
+  `the retired audit output` remains excluded.
 - `WITNESS OK tree=c852e12a5f154b3a10a7fb34c92217434e27e178b04105e6fc9c664ea7a7cc13` (capture from `run.log`).
 - Prior log `.ci/logs/run.pre-closeout.log` remains 2080 lines,
   sha256 `a275974790159b00b95ead175d656af00215e9474fd8bb022b9c7e2a0696ebb5`.
@@ -1279,7 +1279,7 @@ that pre-edit archive is preserved at `.ci/logs/gate-tree-c852.tar.gz`
 - Final archive: **580 entries / 449 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=633c554bee217f085761e4a57de41208008c716d38d4b8e94092ae71fad80016` over **444 source files**;
-  `security/npm-audit-*.json` remains excluded.
+  `the retired audit output` remains excluded.
 - `WITNESS OK tree=633c554bee217f085761e4a57de41208008c716d38d4b8e94092ae71fad80016` (capture from the new `run.log`).
 - Prior log `.ci/logs/run.pre-closeout.log` remains 2080 lines,
   sha256 `a275974790159b00b95ead175d656af00215e9474fd8bb022b9c7e2a0696ebb5`;
@@ -1303,7 +1303,7 @@ bytes and Content-SHA256
   `backend/docs/EXECUTION_LOG.md`, `snapshots/README.md` and
   `evidence/p0.2`; no source/test/probe/runbook file differs.
 - `TREE_SHA256=16bcad54d1773ac6cd28ad1c5cb74481dead7c224986e1deef60d3908adaf24a` over 444 source files;
-  `security/npm-audit-*.json` excluded.
+  `the retired audit output` excluded.
 - `WITNESS OK tree=16bcad54d1773ac6cd28ad1c5cb74481dead7c224986e1deef60d3908adaf24a` (capture from `run.log`).
 - Prior log remains 2080 lines,
   sha256 `a275974790159b00b95ead175d656af00215e9474fd8bb022b9c7e2a0696ebb5`.
@@ -1322,7 +1322,7 @@ and re-frozen. Map revision 156, body 10331 bytes and Content-SHA256
 - Final archive: **580 entries / 449 archived files**, zero byte differences,
   zero `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=0b1ebbf4a7ba899086611f8b0e3210456824492e1686eaa3efa375d27beb4925` over **444 source files**;
-  `security/npm-audit-*.json` stays excluded.
+  `the retired audit output` stays excluded.
 - `WITNESS OK tree=0b1ebbf4a7ba899086611f8b0e3210456824492e1686eaa3efa375d27beb4925` (capture from `run.log`).
 - From the gate archive to this final archive, only
   `EXECUTION_MAP.md`, `EXECUTION_LOG.md`, `snapshots/README.md` and
@@ -1351,7 +1351,7 @@ definitions of done and acceptance commands. No P0 item was reopened.
 - Final archive: 580 entries / 449 files, zero byte differences, zero
   `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=56de7b6a0323e2e82c7268868ce0aa5951bcf8ce6aed7b2429df8dc509a10ec9` over 444 source files;
-  `security/npm-audit-*.json` remains excluded.
+  `the retired audit output` remains excluded.
 - `WITNESS OK tree=56de7b6a0323e2e82c7268868ce0aa5951bcf8ce6aed7b2429df8dc509a10ec9` (capture from `run.log`).
 - Gate evidence untouched: `.ci/logs/run.log` 2073 lines, 10 gates, zero
   `RESULT=SKIP`, `P0.3_ALL_RC=0`; prior log 2080 lines,
@@ -1363,7 +1363,7 @@ definitions of done and acceptance commands. No P0 item was reopened.
 ## P0.2 — H1 gate-tree identity implemented and enforced (2026-12-06)
 
 **PASS.** H1-GATE-TREE-ID is implemented in
-`scripts/check-snapshot-freeze.mjs`. It validates the retained
+`the retired freeze checker`. It validates the retained
 `snapshots/gate-tree-c852.tar.gz` (sha256 `b30700cc...`, tree
 `c852e12a...`, 444 files) and its sidecars, validates the immutable pre-H1
 docs-only reference `snapshots/final-docs-only-157.tar.gz` (sha256
@@ -1373,11 +1373,11 @@ byte-identical or tree-identical current final archive, or a final archive
 that is the docs-only reference, is rejected. No `.ci` dependency remains.
 
 - Checker output: `GATE OK ... docs_only=yes` followed by `PARITY OK`.
-- New regression test `scripts/test-gate-tree.mjs`: positive plus wrong gate
+- New regression test `the retired gate-tree test`: positive plus wrong gate
   sha/tree/count, wrong docs-reference sha/tree, drifted gate/docs sidecars,
   byte-identical final, docs-only-final copy, tree-identical final and
   mutated-source negatives, 12/12 PASS.
-- `backend/scripts/ci/run.sh verify:local` runs `gate-tree-test` immediately
+- `backend/scripts/ci/run.sh the retired local gate` runs `gate-tree-test` immediately
   after `freeze-checker`; the local gate now has ten steps. The dispatcher's
   own ten-step inventory test passes 2/2.
 - Map revision 162, body 15688 bytes and Content-SHA256
@@ -1386,7 +1386,7 @@ that is the docs-only reference, is rejected. No `.ci` dependency remains.
 - Final archive: 581 entries / 450 archived files, zero byte differences, zero
   `.env*`/key/`.git`/`.ci`; old archive removed before rebuild.
 - `TREE_SHA256=1a14f8aaa5c0cbe3b4c0243b0a0aec39d56a940fd82efacad042ebcb6115f1d9` over **445 source files**;
-  `security/npm-audit-*.json` remains excluded.
+  `the retired audit output` remains excluded.
 - `WITNESS OK tree=1a14f8aaa5c0cbe3b4c0243b0a0aec39d56a940fd82efacad042ebcb6115f1d9` (capture from `run.log`).
 - Gate evidence untouched: `.ci/logs/run.log` 2073 lines, 10 gates, zero
   `RESULT=SKIP`, `P0.3_ALL_RC=0`; prior log 2080 lines,
@@ -1403,8 +1403,8 @@ that is the docs-only reference, is rejected. No `.ci` dependency remains.
 - Map: revision **170**, body **24388** bytes, Content-SHA256
   `e878c2ec095b373c35dd5b4f31b0b558bd5d83a27f2a2f98c5b560ffee869861`.
 - Source: **940 فایل منبع**؛ final tree matches the extracted archive.
-- Gates: `verify:local` 10/10, `test-snapshot-freeze` 19/19,
-  `test-gate-tree` 12/12, `test-verify-local` 2/2.
+- Gates: `the retired local gate` 10/10, `the retired freeze test` 19/19,
+  `the retired gate-tree test` 12/12, `the retired local-gate self-test` 2/2.
 - Deliberate drift in facts hash, stage, Swagger version, or source count was
   rejected with exit 1; files were restored. No commit/push/tag/PR.
 - Verification: revision 170, body 24388 bytes, 1136 entries, 946 archived files.

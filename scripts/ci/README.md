@@ -40,7 +40,7 @@ bash backend/scripts/ci/run.sh all      # preflight -> down -v -> config -> buil
 bash backend/scripts/ci/run.sh down     # preflight, then stop the project and remove volumes
 ```
 
-The old Docker-free `verify:local` dispatcher and its self-test were removed on
+The old Docker-free local dispatcher and its self-test were removed on
 2026-12-14 together with the pre-Git freeze/witness checks and the root security
 audit gate. They depended on the monorepo-era `website/` checkout and root
 tooling that no longer exists. `all` now goes straight from teardown to the

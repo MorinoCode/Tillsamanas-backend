@@ -2,8 +2,8 @@
  * Deterministic whole-tree digest used by the CI run summarizer.
  *
  * This is the same algorithm and exclusion set that the retired pre-Git
- * `scripts/p02-evidence.mjs` used, so existing summaries keep the same
- * `treeSha256` values without depending on the removed workspace script.
+ * witness tool used, so existing summaries keep the same `treeSha256` values
+ * without depending on the removed workspace script.
  */
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
@@ -46,7 +46,6 @@ function isExcludedDir(rel) {
 function isExcludedFile(rel) {
   const name = rel.split("/").pop();
   if (rel === ATTESTATION_REL || rel.startsWith("evidence/")) return true;
-  if (/^security\/npm-audit-[^/]+\.json$/.test(rel)) return true;
   if (/^\.env(?:$|\.)/.test(name)) return true;
   if (/\.(?:log|key|pem)$/i.test(name)) return true;
   if (/^preview-.*\.png$/i.test(name)) return true;
@@ -92,7 +91,6 @@ export function computeTreeHash(root = ROOT) {
     excludes: [
       ATTESTATION_REL,
       "evidence/",
-      "security/npm-audit-*.json",
       "node_modules/",
       ".git/",
       ".ci/",

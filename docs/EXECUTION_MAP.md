@@ -2,6 +2,7 @@
 Frozen revision: 170
 Updated at: 2026-12-11T11:06:22Z
 Title: نقشهٔ اجرایی Tillsamanas — کارهای باقی‌مانده تا نسخهٔ اول
+Historical note (2026-12-14): the pre-Git snapshot and freeze tooling named below was removed from the workspace; these references are historical.
 Content-SHA256: e878c2ec095b373c35dd5b4f31b0b558bd5d83a27f2a2f98c5b560ffee869861
 `backend/docs/EXECUTION_MAP.md` is the canonical release map for this tree. The final archive and `snapshots/README.md` repeat this revision, body hash and counts. Content-SHA256 covers the exported markdown body from the `#` heading through the final line, with trailing newlines normalized to a single blank line; the tool-owned metadata block and its separator line are excluded.
 END FROZEN METADATA -->
