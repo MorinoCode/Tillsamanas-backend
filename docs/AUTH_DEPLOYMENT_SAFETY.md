@@ -90,10 +90,10 @@ These are checked twice, through **one implementation**:
   same `authDeploymentBoundary.mjs`, and reads the same JSON policy plus the
   effective env. It exits non-zero with one line per problem. Compose runs it as
   the one-shot `auth-config-check` service and the API declares `depends_on:
-  auth-config-check: service_completed_successfully`; CI runs the
-  `deployment-config` job, including the negative cases. Compose runs the gate
-  in the deployment's own configuration (a gate that cannot fail is not a gate;
-  CI is where the fail path is proven).
+  auth-config-check: service_completed_successfully`. Compose runs the gate in
+  the deployment's own configuration. No CI workflow runs the negative cases;
+  prove the fail path by running `npm run deploy:check` locally with each broken
+  configuration before a release (see the evidence table below).
 
 There is no separate gate rule set to drift: the gate, boot guard and runtime
 capability call the same functions with the same policy object. CORS entries
@@ -188,10 +188,11 @@ The deliberate mismatch browser runs build the web once with
 `NEXT_PUBLIC_AUTH_TRANSPORT_EXPECT=body` and once with `=cookie`; the value is
 inlined only for that proof and is not a deployment switch.
 
-CI job `deployment-browser` provisions PostgreSQL and Redis, builds the backend
-and web, installs Chromium, and runs
-`website/scripts/run-deployment-browser-proofs.sh`. The same script is run
-locally for the evidence below. It builds the web three times, starts the real
+The matrix runs from `frontend/scripts/run-deployment-browser-proofs.sh` against
+a real PostgreSQL and Redis supplied by `DATABASE_URL` and `REDIS_URL`; it builds
+the backend and web, installs Chromium, and runs the proofs. No CI workflow runs
+it, so it is a local or staging proof rather than a gate. It builds the web
+three times, starts the real
 API/web on 4000/3344, and runs: cookie suite; API-cookie/web-body mismatch;
 API-body/web-cookie mismatch; CORS rejection with the API reachable; and the
 same CORS spec with the API intentionally stopped, which must exit non-zero.
@@ -226,15 +227,16 @@ assertion, so the test cannot pass for the wrong reason.
 - `backend/tests/controllers/auth-cookie.test.ts` — capability advertises the
   exact cookie attributes/credentials and `no-store`; `auth.test.ts` covers the
   flag-off body capability.
-- `website/tests/unit/api.test.ts` — runtime discovery, cookie/body setup,
+- `frontend/tests/unit/api.test.ts` — runtime discovery, cookie/body setup,
   assertion mismatch both ways, CORS/attribute refusal, unreachable API, timeout
   abort and single-flight.
-- `website/tests/unit/app-context-edge.test.tsx` — persistent localized banner
+- `frontend/tests/unit/app-context-edge.test.tsx` — persistent localized banner
   and retry after a mismatch.
-- `backend/scripts/deploy/check-auth-deployment.mjs` — run in CI and compose;
+- `backend/scripts/deploy/check-auth-deployment.mjs` — run by compose and before
+  a deploy;
   matched config exits 0, cross-site, missing credentialed-CORS and unlisted
   site-boundary configs exit 1. It imports the shared boundary module.
-- `website/scripts/run-deployment-browser-proofs.sh` — the CI/local matrix for
+- `frontend/scripts/run-deployment-browser-proofs.sh` — the local matrix for
   cookie, both mismatch directions and CORS reachable/unreachable.
 
 ### Executed evidence (2026-12-08)
@@ -266,9 +268,9 @@ assertion, so the test cannot pass for the wrong reason.
 | same CORS spec with the API stopped | exits 1 at the readiness assertion, so it cannot pass for the wrong reason |
 | flag-off backend e2e | 41/41 passed |
 | default Playwright suite against body mode, seeded DB + file mail | 51 passed in the default parallel run; the `guest-data` failed-search check now compares the full card list so a concurrent host fixture cannot change its first-card assumption |
-| `deployment-browser` proof script locally (same command as CI) | cookie 2/2; mismatch both directions 1/1 each; CORS reachable 1/1; CORS with API stopped exited 1 at readiness; script printed `DEPLOYMENT_BROWSER_PROOFS=PASS` |
+| `deployment-browser` proof script locally | cookie 2/2; mismatch both directions 1/1 each; CORS reachable 1/1; CORS with API stopped exited 1 at readiness; script printed `DEPLOYMENT_BROWSER_PROOFS=PASS` |
 | backend coverage / arms | 100% all metrics (846 tests, including the shared `.mjs` module); inventory current |
-| website coverage / arms / tsc / lint | 100% all metrics; inventory current; clean |
+| frontend coverage / arms / tsc / lint | 100% all metrics; inventory current; clean |
 
 ## Residual risk and limits
 

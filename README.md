@@ -66,7 +66,7 @@ The machine-checked contract is `docs/openapi.snapshot.json`, generated from the
 same object served at `/api/docs` and `GET /api/openapi.json`. Run `npm run
 contract:update` after changing `src/config/swagger.ts`, then commit the snapshot
 and `docs/openapi-coverage.json`; `npm run contract:check` rejects silent breaking
-changes and stale route coverage. The route coverage report shows all 87 mounted
+changes and stale route coverage. The route coverage report shows all 97 mounted
 v1 operations documented (0 mounted-not-documented). See
 `docs/API_VERSIONING.md` for the breaking-change, allowlist-expiry and 90-day
 deprecation policy.
@@ -176,11 +176,14 @@ passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
 broken links or silently dropping alerts.
-Pull requests run `.github/workflows/pr.yml` and gate four parallel jobs:
-lint + source/test typechecks, unit coverage, the OpenAPI contract, and the
-authorization matrix plus its focused middleware and moderator auth tests. Run the same checks locally: `npm run lint`,
-`npm run typecheck`, `npm run test:typecheck`, `npm run test:coverage`,
-`npm run contract:check` and `npm run authorization:check`. Integration suites
+Pull requests run `.github/workflows/pr.yml` and gate five parallel jobs:
+lint + source/test typechecks, unit coverage plus the coverage inventory check,
+a production build with the migration safety checks, the OpenAPI contract, and
+the authorization matrix plus its focused middleware and moderator auth tests.
+Run the same checks locally: `npm run lint`, `npm run typecheck`,
+`npm run test:typecheck`, `npm run test:coverage`, `npm run coverage:arms:check`,
+`npm run build`, `npm run test:migrations`, `npm run contract:check` and
+`npm run authorization:check`. Integration suites
 (`test:regression`, `test:e2e:security`) still need real Postgres/Redis and stay
 out of the fast pull-request gate.
 
