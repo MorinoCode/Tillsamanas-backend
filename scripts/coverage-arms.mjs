@@ -88,6 +88,14 @@ const REMOVED = [
 ];
 
 const PASS_NOTES = {
+  'all-branches integration pass': `### What changed in this pass
+
+- Merged the member-MFA, moderation member search, moderation-console split,
+  staging-stack and nightly-integration branches into main.
+- Member MFA adds eight auth endpoints and its controller/service suite; the
+  contract covers 97 operations. The unit suite is now 953 tests in 68 files,
+  with 100% statements, branches, functions and lines and no new ignore
+  directive.`,
   'sign out all devices pass': `### What changed in this pass
 
 - \`POST /auth/logout-all\` now returns the revoked session count, clears the
