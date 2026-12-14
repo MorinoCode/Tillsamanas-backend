@@ -3,6 +3,15 @@
 This is the operator runbook for reports (step 2a) and for reporter feedback and
 appeals (step 2b). It is intentionally a thin console, not a full admin panel.
 
+## Source layout
+
+The shell is split by asset so a reviewer can read one concern at a time:
+`src/services/moderationConsole/markup.ts` is the HTML, `styles.ts` is the CSS
+served at `/moderation/console.css`, and `client.ts` is the browser behaviour
+served at `/moderation/console.js`. `render.ts` resolves one locale per render
+and substitutes that locale's copy table; `moderationConsole.ts` is the stable
+import surface used by the controller.
+
 ## Access model
 
 - `MODERATION_IP_ALLOWLIST` gates the whole router, including the console shell
