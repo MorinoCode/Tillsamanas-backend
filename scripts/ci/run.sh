@@ -34,7 +34,7 @@ ENV_FILE="$BACKEND_DIR/.env.ci"
 COMPOSE=(docker compose --project-name "$COMPOSE_PROJECT" --env-file "$ENV_FILE")
 
 mkdir -p "$LOG_DIR"
-# The fast freeze gate must not append to the canonical ten-gate run log.
+# Append to the canonical ten-gate run log unless CI_LOG=0.
 if [[ "${CI_LOG:-1}" == "1" ]]; then
   exec > >(tee -a "$LOG_DIR/run.log") 2>&1
 fi

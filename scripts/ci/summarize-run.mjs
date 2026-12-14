@@ -7,7 +7,7 @@
  *   - whether `[ci] all checks passed` was printed,
  *   - every `RESULT=SKIP` line,
  *   - image repository names from `.ci/image-ids.txt`,
- *   - the live source-tree digest from `scripts/p02-evidence.mjs`.
+ *   - the live source-tree digest from `./tree-hash.mjs`.
  *
  * A PASS requires the exact expected gates, each once and in order, exactly
  * one completion marker after the last gate, exit code 0, and no skip line.
