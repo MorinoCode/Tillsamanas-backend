@@ -2,9 +2,9 @@
 
 > Historical evidence (2026-12-14): the commands and results below were recorded
 > before the root cleanup. Names such as `scripts/local-snapshot.sh`,
-> `scripts/check-snapshot-freeze.mjs`, `scripts/p02-evidence.mjs` and
-> `verify:local` refer to tools that were removed; they are kept as evidence and
-> are not runnable today.
+> `scripts/check-snapshot-freeze.mjs`, `scripts/p02-evidence.mjs`,
+> `summarize-run.mjs`, `verify:local` and `security/` refer to tools and paths
+> that were removed; they are kept as evidence and are not runnable today.
 
 Git is intentionally deferred until v0.1 is ready. Until the first push, this
 file and `snapshots/*.tar.gz` are the record of what changed and how to roll
