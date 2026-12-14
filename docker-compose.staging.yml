@@ -1,0 +1,44 @@
+# Staging overlay for backend/docker-compose.yml.
+#
+# Use through backend/scripts/staging/run.sh. It replaces only the network,
+# nginx configuration and proxy healthcheck; the database, migration, replica,
+# Redis and web definitions stay in the base file.
+services:
+  web:
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://127.0.0.1:3344/"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  lb:
+    networks:
+      default:
+        ipv4_address: 172.31.0.10
+    volumes: !override
+      - ./nginx.staging.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q --spider http://127.0.0.1/api/health || exit 1"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+networks:
+  default:
+    ipam:
+      config: !override
+        - subnet: 172.31.0.0/24
