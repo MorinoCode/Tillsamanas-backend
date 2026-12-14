@@ -7,7 +7,7 @@
 # run the real register/login/feed smoke through the LB.
 #
 # Usage (from anywhere):
-#   bash backend/scripts/ci/run.sh <config|preflight|build|nginx|migrate|smoke|health|verify:local|verify|down|all>
+#   bash backend/scripts/ci/run.sh <config|preflight|build|nginx|migrate|smoke|health|verify|down|all>
 #
 # Environment:
 #   KEEP_STACK=1           leave compose services running after `all`
@@ -35,7 +35,7 @@ COMPOSE=(docker compose --project-name "$COMPOSE_PROJECT" --env-file "$ENV_FILE"
 
 mkdir -p "$LOG_DIR"
 # The fast freeze gate must not append to the canonical ten-gate run log.
-if [[ "${CI_LOG:-1}" == "1" && "${1:-}" != "verify:local" ]]; then
+if [[ "${CI_LOG:-1}" == "1" ]]; then
   exec > >(tee -a "$LOG_DIR/run.log") 2>&1
 fi
 cd "$BACKEND_DIR"
@@ -452,75 +452,6 @@ cmd_verify() {
   log "verify gate passed"
 }
 
-run_in() {
-  local dir="$1"
-  shift
-  (cd "$dir" && "$@")
-}
-
-LOCAL_STEPS=(
-  backend-lint
-  backend-typecheck
-  website-lint
-  website-tsc
-  website-sentry
-  security-backend
-  security-website
-  freeze-checker
-  gate-tree-test
-  witness-test
-)
-local_step_known() {
-  local name="$1" step
-  for step in "${LOCAL_STEPS[@]}"; do
-    [[ "$step" == "$name" ]] && return 0
-  done
-  return 1
-}
-
-# One fail-fast step. The injectable name is deliberately part of the permanent
-# test contract: it must fail before the next step can run.
-run_local_step() {
-  local name="$1"
-  shift
-  local_step_known "$name" || die "verify:local: unknown step: $name"
-  if [[ "${VERIFY_LOCAL_FORCE_FAIL:-}" == "$name" ]]; then
-    log "verify:local: forced failure: $name"
-    exit 1
-  fi
-  if [[ "${VERIFY_LOCAL_DRY_RUN:-0}" == "1" ]]; then
-    log "verify:local: would run $name"
-    return 0
-  fi
-  log "verify:local: $name"
-  "$@" || die "verify:local: $name failed"
-}
-
-cmd_verify_local() {
-  # Fast, Docker-free closeout guard. The heavy build stays in the ten-gate
-  # `verify`; this dispatcher is the cheapest feedback loop and does not append
-  # to the canonical `.ci/logs/run.log`.
-  case "${VERIFY_LOCAL_DRY_RUN:-0}" in
-    0|1) ;;
-    *) die "VERIFY_LOCAL_DRY_RUN must be 0 or 1" ;;
-  esac
-  if [[ -n "${VERIFY_LOCAL_FORCE_FAIL:-}" ]] && ! local_step_known "$VERIFY_LOCAL_FORCE_FAIL"; then
-    die "VERIFY_LOCAL_FORCE_FAIL names an unknown step: $VERIFY_LOCAL_FORCE_FAIL"
-  fi
-  log "verify:local: lint, typecheck, audit, freeze parity, gate-tree and WITNESS (no Docker)"
-  run_local_step backend-lint run_in "$BACKEND_DIR" npm run lint
-  run_local_step backend-typecheck run_in "$BACKEND_DIR" npm run test:typecheck
-  run_local_step website-lint run_in "$ROOT_DIR/website" npm run lint
-  run_local_step website-tsc run_in "$ROOT_DIR/website" npx tsc --noEmit
-  run_local_step website-sentry run_in "$ROOT_DIR/website" npm run test:sentry
-  run_local_step security-backend run_in "$ROOT_DIR" node security/audit-gate.mjs backend
-  run_local_step security-website run_in "$ROOT_DIR" node security/audit-gate.mjs website
-  run_local_step freeze-checker run_in "$ROOT_DIR" env FREEZE_CHECK_MODE="${FREEZE_CHECK_MODE:-plan}" node scripts/check-snapshot-freeze.mjs
-  run_local_step gate-tree-test run_in "$ROOT_DIR" node scripts/test-gate-tree.mjs
-  run_local_step witness-test run_in "$ROOT_DIR" node scripts/test-snapshot-freeze.mjs
-  log "verify:local passed"
-}
-
 cmd_smoke() {
   docker_ready
   require_env_file
@@ -611,15 +542,6 @@ cmd_all() {
   # Phase gates run after the phase-1 stack is gone: each owns a separate
   # Compose project and port range. CI_FULL=0 opts out for a quick phase-1 run.
   if [[ "${CI_FULL:-1}" == "1" && "${CI_SKIP_VERIFY:-0}" != "1" ]]; then
-    log "local gate: dispatcher self-test"
-    bash "$ROOT_DIR/scripts/test-verify-local.sh" || die "local gate self-test failed"
-    # This is the real positive gate; test-only modes must never make all
-    # green by default when they happen to be exported by the caller.
-    if ! ( unset VERIFY_LOCAL_DRY_RUN VERIFY_LOCAL_FORCE_FAIL; cmd_verify_local ) > "$LOG_DIR/verify-local-all.log" 2>&1; then
-      tail -30 "$LOG_DIR/verify-local-all.log" >&2 || true
-      die "local gate positive run failed"
-    fi
-    log "local gate: positive dispatcher passed"
     cmd_verify
   else
     log "verify stage skipped (CI_FULL=0 or CI_SKIP_VERIFY=1)"
@@ -631,7 +553,7 @@ cmd_all() {
 
 usage() {
   cat <<'EOF'
-Usage: bash backend/scripts/ci/run.sh <config|preflight|build|nginx|migrate|smoke|health|verify:local|verify|down|all>
+Usage: bash backend/scripts/ci/run.sh <config|preflight|build|nginx|migrate|smoke|health|verify|down|all>
 
   config   validate compose and fixture/Compose production gates (no daemon)
   preflight  check key, backup, absolute BACKUP_DIR, disk and all five ports
@@ -640,18 +562,14 @@ Usage: bash backend/scripts/ci/run.sh <config|preflight|build|nginx|migrate|smok
   migrate  start postgres/redis, apply migrations, print migrate status (no seed)
   smoke    migrate + seed disposable rows, start backend+web+lb, run the real smoke
   health   assert both backend replicas are healthy by the /api/ready healthcheck (needs prior build)
-  verify:local  run backend/website lint, typecheck and audit plus freeze parity,
-           the gate-tree regression and the permanent WITNESS-row test (no Docker)
   verify   run the recorded phase gates (VERIFY_TESTS; default: two-replica,
            both migration gates, backup guards, retention, metrics, account
            security, contract, mail and DR);
            a skipped gate fails verify instead of reporting green
   down     preflight, then stop this compose project and remove its volumes
-  all      preflight -> down -> config -> build -> nginx -> migrate -> seed -> smoke -> down -> local self-test + positive gate -> verify
+  all      preflight -> down -> config -> build -> nginx -> migrate -> seed -> smoke -> down -> verify
 
-Environment: VERIFY_LOCAL_FORCE_FAIL=<step> injects a known fail-fast failure
-in the local gate; VERIFY_LOCAL_DRY_RUN=1 prints the ten local steps without
-executing them; KEEP_STACK=1 keeps services after `all`; CI_BUILD_NO_CACHE=1
+Environment: KEEP_STACK=1 keeps services after `all`; CI_BUILD_NO_CACHE=1
 rebuilds all three images without cache; HEALTH_WAIT_SECONDS overrides the health gate;
 CI_FULL=0 (or CI_SKIP_VERIFY=1) skips the verify stage and its key/backup
 preflight (disk/ports are still checked); VERIFY_TESTS overrides the gate list.
@@ -668,7 +586,6 @@ case "${1:-}" in
   migrate) cmd_migrate ;;
   smoke) cmd_smoke ;;
   health) cmd_health ;;
-  verify:local) cmd_verify_local ;;
   verify) cmd_verify ;;
   down) cmd_down ;;
   all) cmd_all ;;

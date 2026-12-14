@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { EXPECTED_GATES, ROOT, summarizeRun } from "./summarize-run.mjs";
-import { computeTreeHash } from "../../../scripts/p02-evidence.mjs";
+import { computeTreeHash } from "./tree-hash.mjs";
 
 const work = mkdtempSync(path.join(tmpdir(), "tillsamanas-summary-test-"));
 const logPath = path.join(work, "run.log");

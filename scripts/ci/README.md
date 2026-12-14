@@ -31,36 +31,20 @@ bash backend/scripts/ci/run.sh config   # compose interpolation + fixture/Compos
 bash backend/scripts/ci/run.sh preflight # key, backup, absolute BACKUP_DIR, disk, five ports
 bash backend/scripts/ci/test-preflight.sh # durable 15-negative + 1-positive preflight matrix (no build)
 bash backend/scripts/ci/run.sh build    # preflight, then build backend, migrate, web
-node scripts/p02-evidence.mjs verify     # witness: TREE_SHA256, manifest and sanitized payloads
-node scripts/test-p02-evidence.mjs         # 11 contract/negative controls for the witness
-(cd evidence/p0.2 && sha256sum -c SHA256SUMS) # manifest and both payloads must print OK
-node scripts/check-snapshot-freeze.mjs    # one archive: counts, parity, map hash, witness and three-doc claims
-node scripts/test-snapshot-freeze.mjs       # permanent temp-copy WITNESS-row controls (historical/current/only-historical)
-node scripts/test-gate-tree.mjs             # retained gate/reference sidecars, identity and docs-only-diff controls
-bash scripts/test-verify-local.sh           # two controls: fail-fast path + all ten steps in order
-bash backend/scripts/ci/run.sh verify:local # backend/website lint, typecheck, audit + freeze parity + gate-tree + WITNESS; no Docker/key/run.log append
-VERIFY_LOCAL_FORCE_FAIL=backend-lint bash backend/scripts/ci/run.sh verify:local # must exit 1 before later steps
-
 bash backend/scripts/ci/run.sh nginx    # nginx -t with the Compose image
 bash backend/scripts/ci/run.sh migrate  # postgres/redis + migrate deploy + status (no seed)
 bash backend/scripts/ci/run.sh smoke    # migrate + disposable seed + backend+web+lb + real flow
 bash backend/scripts/ci/run.sh health   # assert both replicas answer /api/ready from inside
 bash backend/scripts/ci/run.sh verify   # phase gates (default: two-replica, both migration gates, backup, retention, metrics, security, contract, mail, DR)
-bash backend/scripts/ci/run.sh all      # preflight -> down -v -> config -> build -> nginx -> migrate -> seed -> smoke -> down -v -> local self-test + positive gate -> verify
+bash backend/scripts/ci/run.sh all      # preflight -> down -v -> config -> build -> nginx -> migrate -> seed -> smoke -> down -v -> verify
 bash backend/scripts/ci/run.sh down     # preflight, then stop the project and remove volumes
 ```
 
-`verify:local` uses one fail-fast `run_local_step` path: backend lint and
-`test:typecheck`, website lint, `tsc --noEmit` and `test:sentry`, the backend and
-website audit gates, then the P1.2 freeze checker, the gate-tree regression and
-WITNESS test. It never
-starts Docker and does not append to the canonical ten-gate `run.log`.
-`scripts/test-verify-local.sh` is called by `all` before the ten-gate verify
-stage; it tests the injected failure path and uses `VERIFY_LOCAL_DRY_RUN=1` to
-assert all ten step names in order without running the commands. `all` also
-runs the positive `verify:local` dispatcher (ten real commands) into
-`.ci/logs/verify-local-all.log`, so a broken local command turns `all` red
-without adding a tenth ten-gate entry or polluting the canonical `run.log`.
+The old Docker-free `verify:local` dispatcher and its self-test were removed on
+2026-12-14 together with the pre-Git freeze/witness checks and the root security
+audit gate. They depended on the monorepo-era `website/` checkout and root
+tooling that no longer exists. `all` now goes straight from teardown to the
+recorded phase gates.
 
 `all` first runs the preflight and removes the isolated `tillsamanas-ci`
 stack/volumes, then builds the images, starts Postgres and Redis, applies all

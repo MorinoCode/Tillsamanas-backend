@@ -6,11 +6,14 @@ back.
 
 ## How to use
 
-1. Before a phase (or any risky change), run `bash scripts/local-snapshot.sh`.
-2. Add a row below with the snapshot path, the files changed, the exact check
-   command and its result.
-3. Roll back by extracting the snapshot over the working tree, then re-running
-   the recorded check.
+The pre-Git snapshot workflow is retired. This log is a historical record; use
+Git for new work.
+
+1. Before a risky change, make a Git commit or tag.
+2. Add a row below with the commit (or the historical snapshot path), the files
+   changed, the exact check command and its result.
+3. Roll back with Git, or by extracting the recorded archive over the working
+   tree, then re-running the recorded check.
 
 Do not put secrets in this file. Do not rely on the snapshot for database data:
 it excludes `backend/.pgdata`, `backend/uploads` and `backend/backups` on

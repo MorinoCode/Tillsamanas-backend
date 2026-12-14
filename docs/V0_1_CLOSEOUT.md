@@ -1,5 +1,10 @@
 # Tillsamanas v0.1 — Closeout / Rollback Runbook
 
+> Historical note (2026-12-14): the pre-Git snapshot, freeze and witness scripts
+> were removed from the workspace. The `scripts/local-snapshot.sh` and
+> `scripts/check-snapshot-freeze.mjs` steps below are historical. The sealed
+> archives under `snapshots/` remain.
+
 Run from the repo root in Git Bash. Git is deferred; the frozen archive and
 `EXECUTION_LOG.md` are the rollback record. No data-restore, RTO, or RPO claim.
 The restore target is the sealed
