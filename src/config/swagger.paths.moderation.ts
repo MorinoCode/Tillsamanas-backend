@@ -297,6 +297,26 @@ export const moderationPaths = {
       }),
     },
 
+    '/moderation/users': {
+      get: operation('Moderation', 'Search members by name, email or exact id', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Read-only identity and suspension summary; no private profile fields and no audit write. Suspending or unsuspending still requires step-up.`,
+        params: [
+          {
+            name: 'q',
+            in: 'query',
+            required: true,
+            schema: { type: 'string', minLength: 2, maxLength: 100 },
+            description: 'Case-insensitive name or email fragment, or an exact member id.',
+          },
+          intQuery('limit', { min: 1, max: 25, default: 10 }),
+          listCursor,
+        ],
+        responses: { 200: json('Member search page with count, hasMore and nextCursor. Only safe summary fields are returned.') },
+        errors: [400, 401, 403],
+      }),
+    },
+
     '/moderation/users/{id}/suspend': {
       post: operation('Moderation', 'Suspend a member', {
         auth: 'moderator',

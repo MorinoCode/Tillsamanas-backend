@@ -1,6 +1,7 @@
 import { authMethods } from './moderation.auth.controller';
 import { consoleMethods } from './moderation.console.controller';
 import { enforcementMethods } from './moderation.enforcement.controller';
+import { memberMethods } from './moderation.members.controller';
 import { reportMethods } from './moderation.reports.controller';
 
 /**
@@ -31,6 +32,7 @@ export const ModerationController = {
   restoreMessage: enforcementMethods.restoreMessage,
   hideEvent: enforcementMethods.hideEvent,
   restoreEvent: enforcementMethods.restoreEvent,
+  searchMembers: memberMethods.searchMembers,
   suspendUser: enforcementMethods.suspendUser,
   unsuspendUser: enforcementMethods.unsuspendUser,
   consoleHtml: consoleMethods.consoleHtml,

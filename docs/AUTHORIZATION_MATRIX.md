@@ -147,6 +147,7 @@ also applies `requireRecentReauth`.
 | POST | `/moderation/messages/{id}/restore` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/events/{id}/hide` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/events/{id}/restore` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
+| GET | `/moderation/users` | Moderator session | `requireModerator`; read-only name/email/id search with bounded summary fields; no step-up and no audit write | safety |
 | POST | `/moderation/users/{id}/suspend` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/users/{id}/unsuspend` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | GET | `/moderation/actions` | Moderator session | `requireModerator`; global audit trail | gap |

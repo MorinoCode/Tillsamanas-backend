@@ -407,6 +407,9 @@ describe('moderation queues and enforcement', () => {
     prismaMock.event.findUnique.mockRejectedValueOnce(new Error('restore event down'));
     expect((await asMod(request(app).post('/api/v1/moderation/events/e1/restore'))).status).toBe(500);
 
+    prismaMock.user.findMany.mockRejectedValueOnce(new Error('member search down'));
+    expect((await asMod(request(app).get('/api/v1/moderation/users?q=nima'))).status).toBe(500);
+
     prismaMock.user.findUnique.mockRejectedValueOnce(new Error('suspend down'));
     expect((await asMod(request(app)
       .post('/api/v1/moderation/users/u2/suspend')
@@ -762,6 +765,71 @@ describe('moderation queues and enforcement', () => {
     prismaMock.chatConversation.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.moderationAction.create.mockResolvedValue({ id: 'act1' });
     expect((await asMod(request(app).post('/api/v1/moderation/events/e1/restore'))).status).toBe(200);
+  });
+
+  it('searches members read-only with bounded fields and keyset paging', async () => {
+    // A search is not a mutation: a normal session, not a stepped-up one, is enough.
+    authAs();
+    // The real Prisma select returns only these fields; the fake boundary must
+    // model that projection instead of leaking the richer user fixture.
+    const summary = (overrides: Record<string, any> = {}) => {
+      const row = user(overrides);
+      return {
+        id: row.id, name: row.name, email: row.email, city: row.city,
+        isVerified: row.isVerified, isDemo: row.isDemo, deletedAt: row.deletedAt,
+        suspendedAt: row.suspendedAt, suspendedUntil: row.suspendedUntil, createdAt: row.createdAt,
+      };
+    };
+    prismaMock.user.findMany.mockResolvedValueOnce([
+      summary({ id: 'u2', name: 'Nima Target', email: 'nima@example.test', city: 'Malmö' }),
+      summary({ id: 'u3', name: 'Nima Two', email: 'nima2@example.test' }),
+    ]);
+    const first = await asMod(request(app).get('/api/v1/moderation/users?q=Nima&limit=1'));
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ success: true, count: 1, hasMore: true });
+    expect(first.body.data[0]).toMatchObject({
+      id: 'u2', name: 'Nima Target', email: 'nima@example.test', city: 'Malmö',
+    });
+    expect(first.body.data[0].password).toBeUndefined();
+    expect(first.body.data[0].photos).toBeUndefined();
+    expect(first.body.data[0].bio).toBeUndefined();
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+    const firstCall = prismaMock.user.findMany.mock.calls[0][0];
+    expect(firstCall.take).toBe(2);
+    expect(firstCall.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+    expect(firstCall.select).toEqual(expect.objectContaining({
+      id: true, name: true, email: true, city: true, isVerified: true,
+      isDemo: true, deletedAt: true, suspendedAt: true, suspendedUntil: true, createdAt: true,
+    }));
+    expect(firstCall.select.password).toBeUndefined();
+    expect(firstCall.select.photos).toBeUndefined();
+    expect(prismaMock.moderationAction.create).not.toHaveBeenCalled();
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+
+    const cursor = encodeURIComponent(first.body.nextCursor as string);
+    prismaMock.user.findMany.mockResolvedValueOnce([
+      summary({ id: 'u3', name: 'Nima Two', email: 'nima2@example.test' }),
+    ]);
+    const second = await asMod(request(app).get(`/api/v1/moderation/users?q=Nima&limit=1&cursor=${cursor}`));
+    expect(second.status).toBe(200);
+    expect(second.body.hasMore).toBe(false);
+    expect(second.body.nextCursor).toBeNull();
+    const secondCall = prismaMock.user.findMany.mock.calls[1][0];
+    expect(secondCall.where.AND[1].OR[0]).toEqual({ createdAt: { lt: expect.any(Date) } });
+
+    prismaMock.user.findMany.mockResolvedValueOnce([]);
+    const empty = await asMod(request(app).get('/api/v1/moderation/users?q=NoSuchMember'));
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({ count: 0, hasMore: false, nextCursor: null, data: [] });
+  });
+
+  it('rejects invalid member searches and requires a moderator session', async () => {
+    authAs();
+    expect((await request(app).get('/api/v1/moderation/users?q=Nima')).status).toBe(401);
+    expect((await asMod(request(app).get('/api/v1/moderation/users?q=a'))).status).toBe(400);
+    expect((await asMod(request(app).get('/api/v1/moderation/users?q=Nima&limit=0'))).status).toBe(400);
+    expect((await asMod(request(app).get('/api/v1/moderation/users?q=Nima&cursor=not-a-cursor'))).status).toBe(400);
+    expect(prismaMock.user.findMany).not.toHaveBeenCalled();
   });
 
   it('suspends and unsuspends members with the notice side effects', async () => {
