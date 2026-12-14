@@ -207,8 +207,8 @@
   "documentedNotMounted": [],
   "mountedNotDocumented": [],
   "counts": {
-    "documented": 99,
-    "v1Routes": 99,
+    "documented": 97,
+    "v1Routes": 97,
     "appRoutes": 4,
     "documentedNotMounted": 0,
     "mountedNotDocumented": 0
