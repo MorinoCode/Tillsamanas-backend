@@ -45,6 +45,8 @@ router.post('/messages/:id/hide', requireRecentReauth as any, ModerationControll
 router.post('/messages/:id/restore', requireRecentReauth as any, ModerationController.restoreMessage as any);
 router.post('/events/:id/hide', requireRecentReauth as any, ModerationController.hideEvent as any);
 router.post('/events/:id/restore', requireRecentReauth as any, ModerationController.restoreEvent as any);
+// Read-only lookup; the suspend/unsuspend routes below still require step-up.
+router.get('/users', ModerationController.searchMembers as any);
 router.post('/users/:id/suspend', requireRecentReauth as any, ModerationController.suspendUser as any);
 router.post('/users/:id/unsuspend', requireRecentReauth as any, ModerationController.unsuspendUser as any);
 router.get('/actions', ModerationController.actions as any);

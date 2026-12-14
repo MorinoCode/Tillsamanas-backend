@@ -1,5 +1,9 @@
 # Tillsamanas v0.1 — Closeout / Rollback Runbook
 
+> Historical note (2026-12-14): the pre-Git snapshot, freeze and witness scripts
+> were removed from the workspace. The pre-Git snapshot and freeze steps below
+> are historical; the sealed archives under `snapshots/` remain.
+
 Run from the repo root in Git Bash. Git is deferred; the frozen archive and
 `EXECUTION_LOG.md` are the rollback record. No data-restore, RTO, or RPO claim.
 The restore target is the sealed
@@ -52,7 +56,7 @@ before identifying it; the label is the boundary.
 ## 3 — Snapshot before a closeout edit
 
 ```bash
-bash scripts/local-snapshot.sh
+# Historical: the pre-Git snapshot tool was removed on 2026-12-14.
 ```
 
 This creates a separate timestamped archive; never overwrite the witness.
@@ -75,7 +79,7 @@ cp "$ARCHIVE" "$BASE.sha256" "$BASE.tree" snapshots/README.md \
 (cd "$tmp/website" && npm ci)
 (cd "$tmp/backend" && npm run build && npm run test:typecheck)
 (cd "$tmp/website" && npm run lint && npx tsc --noEmit --incremental false)
-(cd "$tmp" && FREEZE_CHECK_MODE=final node scripts/check-snapshot-freeze.mjs "snapshots/$(basename "$ARCHIVE")")
+# Historical: the pre-Git freeze checker was removed on 2026-12-14.
 ```
 
 Both installs precede backend typecheck because it includes `website/lib`.

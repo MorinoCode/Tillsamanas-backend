@@ -170,15 +170,19 @@ passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 `MAIL_WEBHOOK_SECRET`, `REPORT_NOTIFICATION_EMAIL`, `EMAIL_WORKER`,
 `EMAIL_PREFERENCES_SECRET`, `EMAIL_COMPLAINT_RATE_ALERT`,
 `OPS_ALERT_WEBHOOK_URL`, `METRICS_TOKEN`, `MODERATOR_JWT_SECRET`,
-`MODERATOR_MFA_KEY`, `MODERATION_IP_ALLOWLIST`,
+`MODERATOR_MFA_KEY`, `MEMBER_MFA_KEY`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`,
+`WEBAUTHN_RP_NAME`, `MODERATION_IP_ALLOWLIST`,
 `MODERATION_TRUSTED_PROXY_IPS` and the moderator session/TTL/retention settings
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
 broken links or silently dropping alerts.
-No GitHub Actions workflow or Dependabot configuration is committed in this
-repository. Run the gates locally: `npm run build`, `npm run lint`,
-`npm run test:unit`, `npm run test:regression` and `npm run test:e2e:security`
-(the last two need real Postgres/Redis).
+Pull requests run `.github/workflows/pr.yml` and gate four parallel jobs:
+lint + source/test typechecks, unit coverage, the OpenAPI contract, and the
+authorization matrix plus its focused middleware and moderator auth tests. Run the same checks locally: `npm run lint`,
+`npm run typecheck`, `npm run test:typecheck`, `npm run test:coverage`,
+`npm run contract:check` and `npm run authorization:check`. Integration suites
+(`test:regression`, `test:e2e:security`) still need real Postgres/Redis and stay
+out of the fast pull-request gate.
 
 Frequent (15-minute) encrypted backups, the automated monthly restore drill,
 stale-backup/drill alerts and the sensitive-data integrity checks are documented
@@ -261,6 +265,29 @@ reason, stores a durable moderation row and queues an alert when
 `PATCH /notifications/:id/read` and `POST /notifications/read-all` drive the in-app bell; lifecycle changes also emit
 Socket.IO `event_notification` and `event_changed`. `POST /webhooks/email` accepts generic, Postmark, Resend or SendGrid bounce/complaint shapes when
 `MAIL_WEBHOOK_SECRET` is configured.
+
+### Member two-factor authentication
+
+Members enroll TOTP plus ten one-time recovery codes; after that they may also
+register a passkey (WebAuthn) as an alternative second factor. `POST /auth/login` still checks the password first, but a confirmed
+factor returns only `{ mfaRequired, challengeId, expiresAt, methods, passkey? }`
+with no token, refresh cookie or member object; the session is created only by
+`POST /auth/mfa/verify` (TOTP/recovery) or `POST /auth/mfa/passkey/verify`
+(passkey). Challenges expire after five minutes, are single-use, lock after five
+wrong attempts, and the accepted TOTP step is recorded so a captured code cannot
+be replayed. Recovery codes are hashed and removed on use.
+
+Enrollment lives under `GET /auth/mfa`, `POST /auth/mfa/totp/start`,
+`POST /auth/mfa/totp/confirm`, `POST /auth/mfa/passkey/options`,
+`POST /auth/mfa/passkey` and `POST /auth/mfa/disable`; passkey registration
+requires a confirmed authenticator, and disable requires the password plus a
+live authenticator or recovery code. TOTP secrets are AES-GCM
+encrypted with `MEMBER_MFA_KEY` (fallback: `MODERATOR_MFA_KEY`). Passkeys verify
+against `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults: the hostname and origin
+of `PUBLIC_WEB_URL`), so both must name the real website in a split deployment.
+`npm run test:e2e:security` applies every migration to a disposable PostgreSQL
+and drives these flows over HTTP, including a real WebAuthn registration and
+assertion verified by `@simplewebauthn/server`.
 
 ### Moderator operations
 

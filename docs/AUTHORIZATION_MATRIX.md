@@ -1,14 +1,15 @@
 # Authorization and IDOR matrix
 
-Generated for the mounted `/api/v1` surface on 2026-12-07. The route inventory
-comes from `docs/openapi-coverage.json` (88 operations) and was checked against
+Updated for member MFA on 2026-12-13. The route inventory comes from
+`docs/openapi-coverage.json` (96 operations) and was checked against
 `src/app.ts`, each `*.routes.ts` module and the controllers that own the
 resource relation. This is an authorization map, not a claim that every route
 has a dedicated browser test.
 
-No production middleware, controller or route was changed in this pass. The
-only executable change is the additional acceptance coverage in
-`scripts/e2e/safety-access.ts` described at the end.
+The member MFA routes below are exercised over HTTP against a disposable
+PostgreSQL by `scripts/e2e/account-security.ts`, not only by middleware
+inspection. The other executable security coverage is
+`scripts/e2e/safety-access.ts`, described at the end.
 
 ## Enforcement primitives
 
@@ -47,7 +48,15 @@ only executable change is the additional acceptance coverage in
 | --- | --- | --- | --- | --- |
 | GET | `/auth/capabilities` | Public | Derives transport and cookie attributes from the runtime flag; exposes no secrets or member data | n/a |
 | POST | `/auth/register` | Public | `authLimiter`; Zod validation; guidelines accepted at creation | safety |
-| POST | `/auth/login` | Public | `authLimiter`; bcrypt; new server-side session; suspended accounts refused | safety |
+| POST | `/auth/login` | Public | `authLimiter`; bcrypt; suspended accounts refused; a confirmed second factor returns a password-gated challenge and creates no session | e2e |
+| POST | `/auth/mfa/verify` | Public challenge | `authLimiter`; challenge id exists only after the password; single-use, 5-minute TTL, 5 attempts; session created only after TOTP/recovery succeeds | e2e |
+| POST | `/auth/mfa/passkey/verify` | Public challenge | `authLimiter`; WebAuthn assertion verified against the stored public key/counter, then the challenge is consumed; session only on success | e2e |
+| GET | `/auth/mfa` | Member | `requireAuth`; returns public factor metadata only, never the secret, recovery hashes or public keys | e2e |
+| POST | `/auth/mfa/totp/start` | Member | `requireAuth`; `securityLimiter`; pending secret encrypted with `MEMBER_MFA_KEY`, recovery codes returned once | e2e |
+| POST | `/auth/mfa/totp/confirm` | Member | `requireAuth`; `securityLimiter`; a live TOTP confirms the pending row exactly once | e2e |
+| POST | `/auth/mfa/passkey/options` | Member | `requireAuth`; `securityLimiter`; requires a confirmed authenticator; challenge bound to the caller and RP id/origin; max 10 passkeys | e2e |
+| POST | `/auth/mfa/passkey` | Member | `requireAuth`; `securityLimiter`; attestation verified server-side; duplicate credential ids rejected | e2e |
+| POST | `/auth/mfa/disable` | Member | `requireAuth`; `securityLimiter`; password + live TOTP/recovery when TOTP is confirmed; deletes factor rows and revokes other sessions | e2e |
 | POST | `/auth/forgot-password` | Public | `emailLimiter`; same response for known and unknown addresses | e2e |
 | POST | `/auth/reset-password` | Public capability | `authLimiter`; one-time token | e2e |
 | POST | `/auth/verify-email` | Public capability | `authLimiter`; one-time token | e2e |
@@ -138,6 +147,7 @@ also applies `requireRecentReauth`.
 | POST | `/moderation/messages/{id}/restore` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/events/{id}/hide` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/events/{id}/restore` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
+| GET | `/moderation/users` | Moderator session | `requireModerator`; read-only name/email/id search with bounded summary fields; no step-up and no audit write | safety |
 | POST | `/moderation/users/{id}/suspend` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | POST | `/moderation/users/{id}/unsuspend` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
 | GET | `/moderation/actions` | Moderator session | `requireModerator`; global audit trail | gap |
@@ -189,7 +199,7 @@ also applies `requireRecentReauth`.
 
 ## Gap list
 
-No confirmed authorization defect was found while tracing the 88 operations.
+No confirmed authorization defect was found while tracing the 96 operations.
 The remaining gaps are missing negative coverage, ordered by value:
 
 1. **Moderator self-service and read-only routes (low).**
@@ -217,7 +227,20 @@ Deliberate scope notes:
   the secret; when it is absent the endpoint correctly answers 503 rather than
   accepting unsigned events.
 
-## Coverage added in this pass
+## Member MFA coverage
+
+`scripts/e2e/account-security.ts` drives the eight member MFA routes against a
+fresh PostgreSQL and a real Express server. It proves enrollment, confirmation,
+challenge-only login with no token, refresh cookie or session row, successful
+TOTP verification, wrong-code rejection, rejected replay of an already-used
+TOTP step, lockout after five failures, single-use recovery, a real
+`@simplewebauthn` registration and ES256 assertion, a concurrent double-spend of
+one registration challenge producing exactly one credential, and disable
+requiring a live factor while keeping the caller token and revoking the other
+session token. The passkey is a software authenticator with a local P-256 key;
+the server verifies it with the production library, not a mock.
+
+## Coverage added in the safety pass
 
 `scripts/e2e/safety-access.ts` gained seven labelled checks (the suite now reports
 40, up from 33), all using fresh logins because earlier suspension flows

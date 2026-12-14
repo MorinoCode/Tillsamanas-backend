@@ -10,6 +10,7 @@
 const base = (process.argv[2] || 'http://127.0.0.1:4100').replace(/\/$/, '');
 const webBase = process.argv[3]?.replace(/\/$/, '') || '';
 const dropAuth = process.env.CI_SMOKE_DROP_AUTH === '1';
+const requireTwoReplicas = process.env.SMOKE_REQUIRE_TWO_REPLICAS === '1';
 
 async function request(path, options = {}) {
   const response = await fetch(`${base}${path}`, {
@@ -49,6 +50,21 @@ try {
 
   const ready = await getJson('/api/ready');
   assert(ready.status === 'ready', `/api/ready returned ${JSON.stringify(ready)}`);
+
+  if (requireTwoReplicas) {
+    const instances = new Set();
+    if (health.instance) instances.add(health.instance);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const probe = await getJson('/api/health');
+      assert(probe.status === 'ok', `/api/health returned ${JSON.stringify(probe)}`);
+      if (probe.instance) instances.add(probe.instance);
+    }
+    assert(
+      instances.size >= 2,
+      `expected requests through nginx to reach more than one backend replica, saw ${[...instances].join(', ') || 'no instance names'}`,
+    );
+    console.log(`[ci] replicas observed through nginx: ${[...instances].join(', ')}`);
+  }
 
   // This is the same public payload the web server must render. Taking titles
   // from the API instead of hardcoding the seed keeps the assertion honest when

@@ -114,6 +114,52 @@ export const swaggerComponents = {
           newPassword: { type: 'string', minLength: 8, maxLength: 200 },
         },
       },
+      MfaCodeRequest: {
+        type: 'object',
+        required: ['challengeId', 'code'],
+        properties: {
+          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
+          code: { type: 'string', minLength: 6, maxLength: 32 },
+        },
+      },
+      MfaPasskeyVerifyRequest: {
+        type: 'object',
+        required: ['challengeId', 'response'],
+        properties: {
+          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
+          response: {
+            type: 'object',
+            additionalProperties: true,
+            description: 'The PublicKeyCredential JSON returned by navigator.credentials.get().',
+          },
+        },
+      },
+      MfaPasskeyRegisterRequest: {
+        type: 'object',
+        required: ['challengeId', 'response'],
+        properties: {
+          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
+          response: {
+            type: 'object',
+            additionalProperties: true,
+            description: 'The PublicKeyCredential JSON returned by navigator.credentials.create().',
+          },
+          name: { type: 'string', maxLength: 60 },
+        },
+      },
+      MfaTotpConfirmRequest: {
+        type: 'object',
+        required: ['code'],
+        properties: { code: { type: 'string', minLength: 6, maxLength: 32 } },
+      },
+      MfaDisableRequest: {
+        type: 'object',
+        required: ['password'],
+        properties: {
+          password: { type: 'string', minLength: 1, maxLength: 200 },
+          code: { type: 'string', maxLength: 32 },
+        },
+      },
       AcceptGuidelinesRequest: {
         type: 'object',
         required: ['version'],

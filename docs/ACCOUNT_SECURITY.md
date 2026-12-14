@@ -15,6 +15,14 @@ two-sided email change. Moderator sessions remain a separate principal under
 | `POST` | `/api/v1/users/me/sessions/revoke-others` | member | Revoke all active sessions except the caller's |
 | `POST` | `/api/v1/users/me/email-change` | member | Start a two-sided change; always the same generic 200 after the password check |
 | `POST` | `/api/v1/auth/confirm-email-change` | public token | Consume one side; both sides complete the change |
+| `GET` | `/api/v1/auth/mfa` | member | Confirmed factors, remaining recovery codes and passkey metadata |
+| `POST` | `/api/v1/auth/mfa/totp/start` | member | Start authenticator enrollment; secret, otpauth URI and recovery codes are returned once |
+| `POST` | `/api/v1/auth/mfa/totp/confirm` | member | Confirm the pending secret with a live code |
+| `POST` | `/api/v1/auth/mfa/passkey/options` | member | WebAuthn registration options; requires a confirmed authenticator |
+| `POST` | `/api/v1/auth/mfa/passkey` | member | Verify attestation and store the passkey |
+| `POST` | `/api/v1/auth/mfa/disable` | member | Password (+ live TOTP/recovery when TOTP is confirmed) removes all factors |
+| `POST` | `/api/v1/auth/mfa/verify` | public challenge | Finish a password login with TOTP or a recovery code |
+| `POST` | `/api/v1/auth/mfa/passkey/verify` | public challenge | Finish a password login with a passkey |
 
 `x-device-id` is an optional stable client id (`[A-Za-z0-9._-]{8,128}`). Without
 it the user-agent is used. The server stores only
@@ -32,6 +40,44 @@ every other access/refresh token becomes 401 immediately, and an old email-chang
 link stops working. A wrong current password or reusing the same password is a
 400; the response never reveals whether the account exists. A password reset
 applies the same pending-link invalidation in its own transaction.
+
+## Member MFA
+
+A member enables a second factor from the authenticated security settings. TOTP
+enrollment returns the base32 secret, an `otpauth://` URI and ten recovery codes
+exactly once. The secret is stored as AES-256-GCM ciphertext under
+`MEMBER_MFA_KEY` (falling back to `MODERATOR_MFA_KEY` when unset); recovery codes
+are keyed SHA-256 hashes and each is deleted when consumed. The factor is not
+active until `POST /auth/mfa/totp/confirm` verifies a live code.
+
+A passkey is registered only after the authenticator app is confirmed, so it is
+an alternative second factor rather than a way to create a passkey-only account
+that a stolen password could reduce to password-only. The server stores the
+credential id, public key, signature counter and transports. The
+relying party id and origin are `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults:
+the hostname and origin of `PUBLIC_WEB_URL`); both must match the deployment or
+the browser will reject the credential.
+
+Once `POST /auth/login` verifies the password, an account with a confirmed
+factor gets a five-minute `challengeId` and the methods it can use, and no
+access token, refresh token, cookie or `user` object. `POST /auth/mfa/verify`
+accepts a TOTP or a single-use recovery code; `POST /auth/mfa/passkey/verify`
+accepts a WebAuthn assertion. The challenge is consumed in one conditional
+write, is locked after five wrong attempts, and the TOTP step is advanced
+conditionally so a captured code cannot be replayed. Only after one of those
+proofs succeeds does the server create a session, set the refresh cookie and
+record `MFA_LOGIN_SUCCEEDED` (plus `RECOVERY_CODE_USED` for a recovery code).
+
+Disabling requires the password. When TOTP is confirmed it also requires a live
+authenticator or recovery code, so a stolen session cannot remove the factor;
+disable deletes the factor rows, revokes other sessions and records
+`MFA_DISABLED`. A reset is disable followed by a fresh enrollment, which
+rotates the secret and the recovery codes.
+
+Rate limits: login and both verification endpoints use `authLimiter` (20 per IP
+per 15 minutes); enrollment and disable use the per-member `securityLimiter`
+(10 per hour). Audit events are `MFA_ENABLED`, `MFA_DISABLED`,
+`MFA_LOGIN_SUCCEEDED`, `MFA_FAILED`, `RECOVERY_CODE_USED` and `PASSKEY_ADDED`.
 
 ## Sessions
 
@@ -117,8 +163,11 @@ npm run test:e2e:security
 
 The wrapper starts a disposable PostgreSQL (`tillsamanas_security_test`), applies
 every migration, boots the real Express app in-process and uses `MAIL_TRANSPORT=file`.
-It proves 128 checks in the main process plus 3 limiter checks in a second process
-with `RATE_LIMITS_DISABLED=0`, including:
+The same command runs nightly and on demand in GitHub Actions through
+`.github/workflows/integration.yml`; the pull-request workflow stays fast and
+does not run it.
+It proves the full account-security suite in the main process plus 3 limiter
+checks in a second process with `RATE_LIMITS_DISABLED=0`, including:
 
 * change-password keeps the current session and revokes the other two;
 * wrong/reused current password is rejected;
@@ -130,6 +179,26 @@ with `RATE_LIMITS_DISABLED=0`, including:
 * a device outside the retention window is pruned and its return alerts again;
 * member/moderation route isolation: no-auth member is 401, member token on
   moderation is 401, and the moderator MFA/session flow still returns 200;
+* member MFA enrollment: the TOTP secret is encrypted at rest, a wrong code does
+  not confirm, a live code activates the factor, ten recovery codes exist, and
+  the stored recovery values are the keyed hashes of those codes in order (no
+  plaintext is stored);
+* factor-gated login: the challenge response has no token, refresh token,
+  cookie or user object, and the total session count does not change;
+* the same gate is repeated with `AUTH_REFRESH_COOKIE=1`: the challenge sets no
+  `Set-Cookie`, and only the verified response sets the HttpOnly refresh cookie;
+* a wrong second-factor code is rejected without a session; a live TOTP code
+  creates exactly one session; the same accepted step cannot be replayed;
+* five wrong attempts lock the challenge, and a correct code cannot revive it;
+* a recovery code signs in once, its hash is removed, and reuse is rejected;
+* a software authenticator registers a real passkey, the production WebAuthn
+  library verifies a real ES256 assertion, the counter advances, and the login
+  session is created only after the assertion;
+* two concurrent registrations for one challenge produce exactly one credential
+  and one rejection, so a challenge cannot be spent twice;
+* disable requires the password plus a live factor, deletes the TOTP row,
+  passkey rows and pending challenges, keeps the caller token, revokes the
+  other session token and leaves exactly one active session;
 * the security audit contains the expected events and its retention prune
 removes exactly the old row;
 * the email-change prune removes exactly the expired row and keeps a fresh one;
@@ -146,23 +215,27 @@ exactly that row;
 * the link sent by the backend is `/auth/email-change?token=…`, and the website
   route renders a page that posts the token and shows pending/changed/invalid.
 
-Mutation controls used during acceptance (each fails and is then restored):
-revoking the current session in password change, completing an email change
-after one side, ignoring `userId` in session revocation, disabling the
-new-device alert, lowercasing the stored old address, keeping pending links
-after password change, setting the limiter to 100/hour, making the prune a
-no-op, removing the reset cleanup, disabling the taken-address P2002 branch, and
-reverting the final claim to a non-idempotent delete. The repair was re-run to
-green after each restore; the last three controls were applied to the 128-check
-suite and failed at checks 105, 113, and 124 respectively, then the restored
-suite passed 128/128 + 3 limiter checks.
+Mutation controls used during the earlier account-security acceptance (each
+fails and is then restored): revoking the current session in password change,
+completing an email change after one side, ignoring `userId` in session
+revocation, disabling the new-device alert, lowercasing the stored old address,
+keeping pending links after password change, setting the limiter to 100/hour,
+making the prune a no-op, removing the reset cleanup, disabling the
+taken-address P2002 branch, and reverting the final claim to a non-idempotent
+delete. The last three controls were applied to the then-current 128-check suite
+and failed at checks 105, 113, and 124. The member MFA checks are new deterministic
+HTTP assertions against the same disposable database; they are not a claim that
+every MFA branch was mutation-tested.
 
 ## Limits
 
 * A client-supplied `x-device-id` can be rotated; the alert is informational.
-  No member passkey/WebAuthn, TOTP or step-up challenge is claimed in v0.1.
-  Optional member MFA remains blocked on the risk-acceptance decision in
-  `EXECUTION_MAP.md`.
+* The WebAuthn ceremony in acceptance uses a software authenticator and a local
+  P-256 key. The server verifies it with the real `@simplewebauthn/server`
+  library, but a physical authenticator, browser UI and platform passkey sync
+  are still manual staging checks. TOTP relies on the server clock and the
+  acceptance suite waits for the next 30-second step instead of testing clock
+  skew.
 * The idle cap is enforced on every authenticated request and refresh. The
   activity write is throttled to one per five minutes, so the stored
   `lastUsedAt` can lag by up to five minutes; the cap check itself is exact.

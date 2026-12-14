@@ -15,6 +15,7 @@
     "db:studio": "prisma studio",
     "test:e2e": "tsx scripts/e2e/two-account-flow.ts",
     "test:safety": "tsx scripts/e2e/safety-access.ts",
+    "test:account-safety": "bash scripts/e2e/run-account-safety-tests.sh",
     "test:e2e:security": "bash scripts/e2e/run-security-tests.sh",
     "test:mail": "bash scripts/e2e/run-mail-tests.sh",
     "test:two-replica": "bash test/two-replica/run.sh",
@@ -47,6 +48,7 @@
   "dependencies": {
     "@prisma/client": "^5.10.2",
     "@sentry/node": "^11.23.0",
+    "@simplewebauthn/server": "^13.3.3",
     "@socket.io/redis-adapter": "^8.3.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",

@@ -28,6 +28,14 @@ enum AuthTokenType {
   EMAIL_VERIFY
 }
 
+// A login challenge is created only after the password is correct. An
+// enrollment challenge lets an authenticated member attach a passkey. Both are
+// server-side, single-use and attempt-limited.
+enum MfaChallengePurpose {
+  LOGIN
+  ENROLL_PASSKEY
+}
+
 enum ReportTargetType {
   PROFILE
   MESSAGE
@@ -167,6 +175,12 @@ model User {
   reportsAbout        Report[]             @relation("ReportedUser")
   hostReviewRequests  HostReviewRequest[]
   appeals             ModerationAppeal[]
+  // Optional second factor. The row exists while TOTP enrollment is pending;
+  // login requires a factor only when `totpConfirmedAt` is set or a passkey is
+  // registered.
+  mfa                 MemberMfa?
+  mfaChallenges       MemberMfaChallenge[]
+  passkeys            WebAuthnCredential[]
 
   // discovery queries: filter public users by city, sort by proximity
   @@index([city, isPrivateMode])
@@ -428,6 +442,58 @@ model EmailChangeRequest {
 
 // Append-only account-security audit. It records what changed and from which
 // session, never a password, token or full user-agent beyond the bounded copy.
+// Member TOTP state. The secret is AES-GCM ciphertext under MEMBER_MFA_KEY;
+// recovery codes are one-way keyed hashes and are removed when used.
+model MemberMfa {
+  userId             String    @id
+  totpSecretEnc      String?
+  recoveryCodeHashes String[]  @default([])
+  // The last accepted 30-second step makes a captured TOTP non-replayable.
+  lastTotpStep       Int?
+  totpConfirmedAt    DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MemberMfaChallenge {
+  id                String               @id @default(uuid())
+  userId            String
+  purpose           MfaChallengePurpose
+  // The WebAuthn challenge string, base64url. Only passkey flows set this.
+  webauthnChallenge String?
+  expiresAt         DateTime
+  attempts          Int                  @default(0)
+  usedAt            DateTime?
+  createdAt         DateTime             @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+// A registered passkey is a second factor on its own. `counter` is advanced
+// from the authenticator's signature counter so a cloned credential is
+// rejected; `id` is the base64url credential id, not a server-generated uuid.
+model WebAuthnCredential {
+  id         String    @id
+  userId     String
+  publicKey  Bytes
+  counter    BigInt    @default(0)
+  transports String[]  @default([])
+  deviceType String?
+  backedUp   Boolean   @default(false)
+  name       String    @default("")
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
 model SecurityEvent {
   id        String   @id @default(uuid())
   userId    String

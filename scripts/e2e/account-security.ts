@@ -10,18 +10,32 @@
  * Proves: password change keeps only the current session; member session
  * list/revoke/revoke-others; first-seen device alert and its 365-day window;
  * two-sided single-use email change; no account enumeration; member/moderation
- * route isolation; and the security audit trail. The wrapper's second process
+ * route isolation; and the security audit trail. It also drives member MFA end
+ * to end against the real database: TOTP enrollment/confirmation, challenge-only
+ * login with no session, wrong-code rejection, TOTP replay, challenge lockout,
+ * single-use recovery, a real WebAuthn registration/assertion (software
+ * authenticator, real @simplewebauthn verification), and disable with session
+ * revocation. A second app instance then repeats the factor gate in cookie mode
+ * and proves the challenge sets no Set-Cookie. The wrapper's second process
  * (account-security-rate-limit.ts) proves the 10/hour boundary with the limiter
  * enabled; this suite disables rate limits so it can create many fixtures.
+ * `.github/workflows/integration.yml` runs this wrapper nightly and on demand.
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import bcrypt from 'bcryptjs';
 import { createApp } from '../../src/app';
+import { config } from '../../src/config';
 import { prisma } from '../../src/db/prisma';
 import { deleteTestUsers } from '../cleanup-test-users';
-import { createEnrollment, totpCode } from '../../src/services/moderatorMfa';
+import {
+  assertionResponse,
+  createSoftwarePasskey,
+  registrationResponse,
+} from './support/softwareWebauthn';
+import { createEnrollment, hashRecoveryCodes, totpCode } from '../../src/services/moderatorMfa';
+import { REFRESH_COOKIE_NAME } from '../../src/services/refreshCookie';
 import {
   KNOWN_DEVICE_TTL_MS,
   pruneKnownDevices,
@@ -51,6 +65,9 @@ const L_EMAIL = `security.legacy.${RUN_ID}@example.test`;
 const L_MIXED = `Security.Legacy.${RUN_ID}@Example.Test`;
 const L_NEW = `security.legacy.new.${RUN_ID}@example.test`;
 const MOD_EMAIL = `security.mod.${RUN_ID}@example.test`;
+const M_EMAIL = `security.mfa.${RUN_ID}@example.test`;
+const M_LOCK_EMAIL = `security.mfa.lock.${RUN_ID}@example.test`;
+const M_COOKIE_EMAIL = `security.mfa.cookie.${RUN_ID}@example.test`;
 
 let checks = 0;
 function pass(message: string): void {
@@ -95,6 +112,11 @@ let transactionGate: Promise<void> | null = null;
   return (originalTransaction as (...a: any[]) => any)(...args);
 };
 
+function sleepUntilNextTotpStep(): Promise<void> {
+  const now = Date.now();
+  return sleep(30_000 - (now % 30_000) + 200);
+}
+
 function call(
   path: string,
   init: {
@@ -115,6 +137,7 @@ function call(
       headers['content-type'] = 'application/json';
       headers['content-length'] = String(Buffer.byteLength(payload));
     }
+
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -247,7 +270,7 @@ async function cleanup(): Promise<void> {
           in: [
             A_OLD, A_NEW, A_EXPIRED, A_CANCELLED, A_FRESH, B_EMAIL,
             R_EMAIL, R_NEW, C_EMAIL, C_TARGET, Q_EMAIL, Q_TARGET,
-            L_EMAIL, L_MIXED, L_NEW,
+            L_EMAIL, L_MIXED, L_NEW, M_EMAIL, M_LOCK_EMAIL, M_COOKIE_EMAIL,
           ],
         },
       },
@@ -274,6 +297,9 @@ async function cleanup(): Promise<void> {
           { to: L_EMAIL },
           { to: L_MIXED },
           { to: L_NEW },
+          { to: M_EMAIL },
+          { to: M_LOCK_EMAIL },
+          { to: M_COOKIE_EMAIL },
         ],
       },
     });
@@ -692,6 +718,450 @@ async function run(): Promise<void> {
     beforeReturning + 1,
     'a returning device after 365 days is treated as new'
   );
+
+  // --- member MFA: enrollment, challenge gate, replay, lockout, recovery ---
+  const m = await register(M_EMAIL, 'device-mfa-0001');
+  // Count every row, not only live sessions: a created-then-revoked session
+  // would still be a session the login path must never create.
+  const sessionsBeforeFactor = await prisma.session.count({
+    where: { userId: m.id },
+  });
+  const webauthn = { rpId: config.webauthn.rpId, origin: config.webauthn.origin };
+  const statusOff = await call('/auth/mfa', { token: m.token });
+  equal(statusOff.status, 200, 'a member can read MFA status');
+  equal(statusOff.json.data.enabled, false, 'a fresh member has no MFA factor');
+
+  const started = await call('/auth/mfa/totp/start', {
+    method: 'POST',
+    token: m.token,
+  });
+  equal(started.status, 200, 'TOTP enrollment starts for the member');
+  const mfaSecret = started.json.data.secret as string;
+  const recoveryCodes = started.json.data.recoveryCodes as string[];
+  const expectedHashes = hashRecoveryCodes(recoveryCodes, config.memberMfaKey);
+  equal(recoveryCodes.length, 10, 'TOTP enrollment returns ten recovery codes');
+  ok(
+    String(started.json.data.uri).startsWith('otpauth://totp/'),
+    'TOTP enrollment returns an otpauth URI'
+  );
+  const storedMfa = await prisma.memberMfa.findUniqueOrThrow({
+    where: { userId: m.id },
+  });
+  ok(
+    Boolean(storedMfa.totpSecretEnc) &&
+      storedMfa.totpSecretEnc !== mfaSecret &&
+      !storedMfa.totpSecretEnc!.includes(mfaSecret),
+    'the TOTP secret is encrypted at rest, not stored as plaintext'
+  );
+  equal(storedMfa.totpConfirmedAt, null, 'the factor stays inactive before confirmation');
+  equal(
+    storedMfa.recoveryCodeHashes.join(','),
+    expectedHashes.join(','),
+    'stored recovery codes are keyed hashes in enrollment order'
+  );
+  ok(
+    storedMfa.recoveryCodeHashes.every((hash) => !recoveryCodes.includes(hash)),
+    'no plaintext recovery code is stored'
+  );
+
+  const badConfirm = await call('/auth/mfa/totp/confirm', {
+    method: 'POST',
+    token: m.token,
+    body: { code: '000000' },
+  });
+  equal(badConfirm.status, 400, 'a wrong enrollment code is rejected');
+  const confirmed = await call('/auth/mfa/totp/confirm', {
+    method: 'POST',
+    token: m.token,
+    body: { code: totpCode(mfaSecret) },
+  });
+  equal(confirmed.status, 200, 'a live code confirms TOTP enrollment');
+  equal(confirmed.json.data.enabled, true, 'the confirmed account reports MFA enabled');
+
+  // Confirmation consumes the current step, so wait for the next one before a
+  // login proof. This keeps the replay check meaningful instead of racing the
+  // 30-second TOTP window.
+  await sleepUntilNextTotpStep();
+  const gated = await login(M_EMAIL, PASSWORD, 'device-mfa-0002');
+  equal(gated.status, 200, 'password login for a confirmed member returns a challenge');
+  equal(gated.json.data.mfaRequired, true, 'the login response says a factor is required');
+  equal(gated.json.data.token, undefined, 'the challenge response carries no access token');
+  equal(gated.json.data.refreshToken, undefined, 'the challenge response carries no refresh token');
+  equal(gated.json.data.user, undefined, 'the challenge response carries no user object');
+  equal(gated.headers['set-cookie'], undefined, 'the challenge response sets no refresh cookie');
+  equal(
+    await prisma.session.count({ where: { userId: m.id } }),
+    sessionsBeforeFactor,
+    'no session row exists before the second factor'
+  );
+  ok(
+    Array.isArray(gated.json.data.methods) && gated.json.data.methods.includes('totp'),
+    'the challenge advertises TOTP'
+  );
+
+  const wrongFactor = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: gated.json.data.challengeId, code: '000000' },
+  });
+  equal(wrongFactor.status, 401, 'a wrong second-factor code is rejected');
+  equal(wrongFactor.json.code, 'MFA_INVALID', 'a wrong code returns the documented code');
+  equal(
+    await prisma.session.count({ where: { userId: m.id } }),
+    sessionsBeforeFactor,
+    'a wrong code still creates no session'
+  );
+
+  const usedCode = totpCode(mfaSecret);
+  const verified = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: gated.json.data.challengeId, code: usedCode },
+  });
+  equal(verified.status, 200, 'a live TOTP code completes the login');
+  ok(
+    typeof verified.json.data.token === 'string' && verified.json.data.token.length > 0,
+    'successful verification issues an access token'
+  );
+  equal(verified.json.data.user.email, M_EMAIL, 'the verified session belongs to the member');
+  equal(
+    await prisma.session.count({ where: { userId: m.id } }),
+    sessionsBeforeFactor + 1,
+    'successful verification creates exactly one session'
+  );
+
+  const replayChallenge = await login(M_EMAIL, PASSWORD, 'device-mfa-0002');
+  equal(replayChallenge.json.data.mfaRequired, true, 'a new login gets a new challenge');
+  const replayed = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: replayChallenge.json.data.challengeId, code: usedCode },
+  });
+  equal(replayed.status, 401, 'an already-used TOTP step is rejected');
+  equal(replayed.json.code, 'MFA_INVALID', 'the replay returns the documented code');
+  equal(
+    await prisma.session.count({ where: { userId: m.id } }),
+    sessionsBeforeFactor + 1,
+    'the replayed code creates no additional session'
+  );
+
+  // --- lockout after repeated failures -----------------------------------
+  const lock = await register(M_LOCK_EMAIL, 'device-mfa-lock-0001');
+  const lockStart = await call('/auth/mfa/totp/start', {
+    method: 'POST',
+    token: lock.token,
+  });
+  equal(lockStart.status, 200, 'the lockout fixture starts TOTP enrollment');
+  const lockSecret = lockStart.json.data.secret as string;
+  equal(
+    (await call('/auth/mfa/totp/confirm', {
+      method: 'POST',
+      token: lock.token,
+      body: { code: totpCode(lockSecret) },
+    })).status,
+    200,
+    'the lockout fixture confirms TOTP'
+  );
+  const lockLogin = await login(M_LOCK_EMAIL, PASSWORD, 'device-mfa-lock-0002');
+  equal(lockLogin.json.data.mfaRequired, true, 'the lockout fixture gets a challenge');
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const rejected = await call('/auth/mfa/verify', {
+      method: 'POST',
+      body: { challengeId: lockLogin.json.data.challengeId, code: '999999' },
+    });
+    equal(rejected.status, 401, `lockout attempt ${attempt} is rejected`);
+  }
+  const locked = await prisma.memberMfaChallenge.findUniqueOrThrow({
+    where: { id: lockLogin.json.data.challengeId },
+  });
+  equal(locked.attempts, 5, 'five failures are recorded on the challenge');
+  const afterLock = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: lockLogin.json.data.challengeId, code: totpCode(lockSecret) },
+  });
+  equal(afterLock.status, 401, 'a correct code cannot revive a locked challenge');
+  equal(afterLock.json.code, 'MFA_CHALLENGE_INVALID', 'the locked challenge returns the documented code');
+  equal(
+    await prisma.session.count({ where: { userId: lock.id, revokedAt: null } }),
+    1,
+    'the locked account still has only its enrollment session'
+  );
+
+  // --- single-use recovery code ------------------------------------------
+  const recoveryLogin = await login(M_EMAIL, PASSWORD, 'device-mfa-0003');
+  const recoveryChallengeId = recoveryLogin.json.data.challengeId as string;
+  const recoveryUsed = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: recoveryChallengeId, code: recoveryCodes[0] },
+  });
+  equal(recoveryUsed.status, 200, 'a recovery code completes the login');
+  const hashesAfterRecovery = (
+    await prisma.memberMfa.findUniqueOrThrow({ where: { userId: m.id } })
+  ).recoveryCodeHashes;
+  equal(hashesAfterRecovery.length, 9, 'using a recovery code removes exactly one hash');
+  equal(
+    hashesAfterRecovery.join(','),
+    expectedHashes.slice(1).join(','),
+    'the consumed hash is the one that was used, in enrollment order'
+  );
+  const reuseChallenge = await login(M_EMAIL, PASSWORD, 'device-mfa-0003');
+  const reused = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: { challengeId: reuseChallenge.json.data.challengeId, code: recoveryCodes[0] },
+  });
+  equal(reused.status, 401, 'a consumed recovery code is rejected');
+  equal(reused.json.code, 'MFA_INVALID', 'the consumed code returns the documented code');
+
+  // --- real passkey registration and assertion ---------------------------
+  const registration = await call('/auth/mfa/passkey/options', {
+    method: 'POST',
+    token: m.token,
+  });
+  equal(registration.status, 200, 'passkey registration options are issued');
+  const passkeyA = createSoftwarePasskey();
+  const passkeyB = createSoftwarePasskey();
+  const registrationChallengeId = registration.json.data.challengeId as string;
+  const registrationChallenge = registration.json.data.options.challenge as string;
+  // Two valid attestations race for one challenge. The claim in the service
+  // must let exactly one write a credential, even though both verify.
+  const [attemptA, attemptB] = await Promise.all([
+    call('/auth/mfa/passkey', {
+      method: 'POST',
+      token: m.token,
+      body: {
+        challengeId: registrationChallengeId,
+        response: registrationResponse(passkeyA, registrationChallenge, webauthn),
+        name: 'E2E laptop A',
+      },
+    }),
+    call('/auth/mfa/passkey', {
+      method: 'POST',
+      token: m.token,
+      body: {
+        challengeId: registrationChallengeId,
+        response: registrationResponse(passkeyB, registrationChallenge, webauthn),
+        name: 'E2E laptop B',
+      },
+    }),
+  ]);
+  const registrationStatuses = [attemptA.status, attemptB.status].sort((a, b) => a - b);
+  equal(
+    registrationStatuses.join(','),
+    '200,400',
+    'two concurrent registrations for one challenge produce one success and one rejection'
+  );
+  const passkey = attemptA.status === 200 ? passkeyA : passkeyB;
+  const losingAttempt = attemptA.status === 200 ? attemptB : attemptA;
+  equal(losingAttempt.json.code, 'PASSKEY_REJECTED', 'the losing registration returns the documented code');
+  const storedCredentials = await prisma.webAuthnCredential.findMany({
+    where: { userId: m.id },
+  });
+  equal(storedCredentials.length, 1, 'one challenge can create at most one passkey');
+  equal(storedCredentials[0].id, passkey.id, 'the stored passkey belongs to the winning response');
+  equal(
+    storedCredentials[0].name,
+    attemptA.status === 200 ? 'E2E laptop A' : 'E2E laptop B',
+    'the stored passkey name comes from the winning request'
+  );
+  ok(storedCredentials[0].publicKey.length > 0, 'the credential public key is stored');
+  equal(Number(storedCredentials[0].counter), 0, 'a fresh credential starts at counter zero');
+
+  const passkeyLogin = await login(M_EMAIL, PASSWORD, 'device-mfa-0004');
+  equal(passkeyLogin.json.data.mfaRequired, true, 'passkey login still starts with a challenge');
+  ok(
+    Array.isArray(passkeyLogin.json.data.methods) &&
+      passkeyLogin.json.data.methods.includes('passkey'),
+    'the challenge advertises the registered passkey'
+  );
+  const passkeyVerified = await call('/auth/mfa/passkey/verify', {
+    method: 'POST',
+    body: {
+      challengeId: passkeyLogin.json.data.challengeId,
+      response: assertionResponse(
+        passkey,
+        passkeyLogin.json.data.passkey.options.challenge,
+        1,
+        webauthn
+      ),
+    },
+  });
+  equal(passkeyVerified.status, 200, 'a real ES256 assertion completes the login');
+  ok(
+    typeof passkeyVerified.json.data.token === 'string' &&
+      passkeyVerified.json.data.token.length > 0,
+    'the passkey login issues an access token only after verification'
+  );
+  equal(
+    Number(
+      (await prisma.webAuthnCredential.findUniqueOrThrow({ where: { id: passkey.id } })).counter
+    ),
+    1,
+    'the signature counter advances after the assertion'
+  );
+
+  // --- disable requires a live factor and revokes other sessions ---------
+  const secondSession = await login(M_EMAIL, PASSWORD, 'device-mfa-0005');
+  const secondVerified = await call('/auth/mfa/verify', {
+    method: 'POST',
+    body: {
+      challengeId: secondSession.json.data.challengeId,
+      code: recoveryCodes[1],
+    },
+  });
+  equal(secondVerified.status, 200, 'a second session is created for the revoke proof');
+  const activeBeforeDisable = await prisma.session.count({
+    where: { userId: m.id, revokedAt: null },
+  });
+  const noCode = await call('/auth/mfa/disable', {
+    method: 'POST',
+    token: passkeyVerified.json.data.token,
+    body: { password: PASSWORD },
+  });
+  equal(noCode.status, 401, 'disable without a live second factor is refused');
+  const wrongDisable = await call('/auth/mfa/disable', {
+    method: 'POST',
+    token: passkeyVerified.json.data.token,
+    body: { password: PASSWORD, code: '999999' },
+  });
+  equal(wrongDisable.status, 401, 'disable with a wrong code is refused');
+  equal(
+    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    activeBeforeDisable,
+    'a refused disable revokes no session'
+  );
+  const disabled = await call('/auth/mfa/disable', {
+    method: 'POST',
+    token: passkeyVerified.json.data.token,
+    body: { password: PASSWORD, code: recoveryCodes[2] },
+  });
+  equal(disabled.status, 200, 'disable with a live recovery code succeeds');
+  equal(disabled.json.data.enabled, false, 'the response confirms MFA is off');
+  equal(await prisma.memberMfa.count({ where: { userId: m.id } }), 0, 'the TOTP row is deleted');
+  equal(
+    await prisma.webAuthnCredential.count({ where: { userId: m.id } }),
+    0,
+    'the passkey row is deleted'
+  );
+  equal(
+    await prisma.memberMfaChallenge.count({ where: { userId: m.id } }),
+    0,
+    'pending member MFA challenges are deleted'
+  );
+  equal(
+    (await call('/users/me', { token: passkeyVerified.json.data.token })).status,
+    200,
+    'disable keeps the caller session alive'
+  );
+  equal(
+    (await call('/users/me', { token: secondVerified.json.data.token })).status,
+    401,
+    'disable revokes the other session token, not a different one'
+  );
+  equal(
+    await prisma.session.count({ where: { userId: m.id, revokedAt: null } }),
+    1,
+    'disable leaves exactly one active session as a secondary count check'
+  );
+  const afterDisable = await login(M_EMAIL, PASSWORD, 'device-mfa-0006');
+  equal(afterDisable.status, 200, 'password login works after MFA is disabled');
+  ok(
+    typeof afterDisable.json.data.token === 'string' &&
+      !afterDisable.json.data.mfaRequired,
+    'the post-disable login returns a session directly'
+  );
+
+  const mfaEvents = await prisma.securityEvent.findMany({
+    where: { userId: m.id },
+    select: { event: true },
+  });
+  const mfaEventNames = new Set(mfaEvents.map((event) => event.event));
+  for (const event of [
+    'MFA_ENABLED',
+    'MFA_LOGIN_SUCCEEDED',
+    'MFA_FAILED',
+    'RECOVERY_CODE_USED',
+    'PASSKEY_ADDED',
+    'MFA_DISABLED',
+  ]) {
+    ok(mfaEventNames.has(event), `member MFA audit contains ${event}`);
+  }
+
+  // --- refresh-cookie mode: no cookie exists before the factor -----------
+  // The suite normally runs in bearer mode. Boot one more app with the cookie
+  // flag on and prove the challenge response still has no Set-Cookie; only the
+  // verified response may set one. The flag is process config, so this is the
+  // only way to exercise both transports without a second database.
+  const previousCookieMode = config.authRefreshCookie;
+  const previousServer = server;
+  config.authRefreshCookie = true;
+  const cookieServer = http.createServer(createApp());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      cookieServer.once('error', reject);
+      cookieServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    server = cookieServer;
+
+    const cookieUser = await register(M_COOKIE_EMAIL, 'device-mfa-cookie-0001');
+    const cookieSessionsBefore = await prisma.session.count({
+      where: { userId: cookieUser.id },
+    });
+    const cookieStart = await call('/auth/mfa/totp/start', {
+      method: 'POST',
+      token: cookieUser.token,
+    });
+    equal(cookieStart.status, 200, 'cookie mode: TOTP enrollment starts');
+    const cookieSecret = cookieStart.json.data.secret as string;
+    const cookieRecovery = cookieStart.json.data.recoveryCodes as string[];
+    equal(
+      (await call('/auth/mfa/totp/confirm', {
+        method: 'POST',
+        token: cookieUser.token,
+        body: { code: totpCode(cookieSecret) },
+      })).status,
+      200,
+      'cookie mode: TOTP confirmation succeeds'
+    );
+
+    const cookieChallenge = await login(M_COOKIE_EMAIL, PASSWORD, 'device-mfa-cookie-0002');
+    equal(cookieChallenge.json.data.mfaRequired, true, 'cookie mode: login stops at the factor');
+    equal(
+      cookieChallenge.headers['set-cookie'],
+      undefined,
+      'cookie mode: the challenge response sets no refresh cookie'
+    );
+    equal(
+      cookieChallenge.json.data.refreshToken,
+      undefined,
+      'cookie mode: the challenge response carries no refresh token'
+    );
+    equal(
+      await prisma.session.count({ where: { userId: cookieUser.id } }),
+      cookieSessionsBefore,
+      'cookie mode: the challenge creates no session row'
+    );
+
+    const cookieVerified = await call('/auth/mfa/verify', {
+      method: 'POST',
+      body: {
+        challengeId: cookieChallenge.json.data.challengeId,
+        code: cookieRecovery[0],
+      },
+    });
+    equal(cookieVerified.status, 200, 'cookie mode: a recovery code completes the login');
+    const setCookie = cookieVerified.headers['set-cookie'];
+    ok(
+      Array.isArray(setCookie) &&
+        setCookie.some((value) => value.startsWith(`${REFRESH_COOKIE_NAME}=`)),
+      'cookie mode: the verified response sets the refresh cookie'
+    );
+    equal(
+      cookieVerified.json.data.refreshToken,
+      undefined,
+      'cookie mode: the verified response keeps the refresh token out of the body'
+    );
+  } finally {
+    server = previousServer;
+    config.authRefreshCookie = previousCookieMode;
+    await new Promise<void>((resolve) => cookieServer.close(() => resolve()));
+  }
 
   // --- audit trail -------------------------------------------------------
   const events = await prisma.securityEvent.findMany({

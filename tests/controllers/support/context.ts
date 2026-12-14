@@ -58,6 +58,9 @@ function resetControllerContext(): void {
   prismaMock.emailOutbox.updateMany.mockResolvedValue({ count: 0 });
   prismaMock.emailOutbox.deleteMany.mockResolvedValue({ count: 0 });
   prismaMock.session.findMany.mockResolvedValue([]);
+  prismaMock.memberMfa.findUnique.mockResolvedValue(null);
+  prismaMock.webAuthnCredential.findMany.mockResolvedValue([]);
+  prismaMock.webAuthnCredential.count.mockResolvedValue(0);
   prismaMock.eventAttendee.findMany.mockResolvedValue([]);
   prismaMock.session.create.mockResolvedValue({ id: 's1' });
   prismaMock.session.updateMany.mockResolvedValue({ count: 1 });
