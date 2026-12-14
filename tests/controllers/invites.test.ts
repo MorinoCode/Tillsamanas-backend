@@ -742,17 +742,24 @@ describe('invites', () => {
     expect((await request(app).patch('/api/v1/invites/i1/decline').set(authHeader(token))).status).toBe(500);
   });
 
-  it('marks a cancelled event invitation before the recipient accepts', async () => {
+  it('marks a cancelled event invitation and redacts its cancellation copy', async () => {
     const token = loginAs();
     prismaMock.block.findMany.mockResolvedValue([]);
+    const secret = 'Hemliggatan 12';
     prismaMock.invite.findMany.mockResolvedValue([
-      invite({ event: event({ cancelledAt: NOW, cancelledReason: 'Rain' }) }),
+      invite({
+        event: event({
+          cancelledAt: NOW,
+          cancelledReason: `Rain at ${secret}`,
+          privateVenue: secret,
+        }),
+      }),
     ]);
     const res = await request(app).get('/api/v1/invites').set(authHeader(token));
     expect(res.status).toBe(200);
     expect(res.body.data[0].event).toMatchObject({
       cancelledAt: NOW.toISOString(),
-      cancelledReason: 'Rain',
+      cancelledReason: 'Rain at [private]',
     });
   });
 });

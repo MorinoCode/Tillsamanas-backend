@@ -21,7 +21,9 @@ services:
       POSTGRES_PASSWORD: ${DR_DB_PASSWORD:?DR_DB_PASSWORD is required}
       POSTGRES_DB: ${DR_DB_NAME:?DR_DB_NAME is required}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18 images expect the volume at the parent and place data in
+      # a major-version-specific subdirectory. PostgreSQL 16 also accepts this.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DR_DB_USER} -d ${DR_DB_NAME}"]
       interval: 2s
