@@ -1,0 +1,25 @@
+# Vector pipeline: ship every Docker container's stdout/stderr to a
+# Loki-compatible endpoint. Started by docker-compose.logs.yml.
+#
+# The API already prints one structured line per request with a request id and
+# never prints tokens, query strings or bodies (docs/OBSERVABILITY.md). This
+# pipeline forwards those lines unchanged; it does not parse or enrich them.
+data_dir = "/var/lib/vector"
+
+[sources.container_logs]
+type = "docker_logs"
+# The shipper must not ship its own logs back into the sink.
+exclude_containers = ["vector"]
+auto_partial_merge = true
+
+[sinks.loki]
+type = "loki"
+inputs = ["container_logs"]
+# Base URL of the Loki instance, for example http://loki:3100.
+endpoint = "${LOG_SHIPPING_URL}"
+encoding.codec = "json"
+# Compose restarts containers; ship the newer line instead of failing the sink.
+out_of_order_action = "accept"
+
+[sinks.loki.labels]
+app = "{{ container_name }}"

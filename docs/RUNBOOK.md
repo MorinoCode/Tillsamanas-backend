@@ -29,13 +29,21 @@ bash scripts/backup/backup-db.sh
   `tillsamanas-backup-frequent.timer` (every 15 minutes),
   `tillsamanas-backup.timer` (nightly), `tillsamanas-restore-drill.timer`
   (monthly) and `tillsamanas-restore-drill-check.timer` (every 5 minutes).
+  `scripts/ops/tillsamanas-endpoint-check.timer` runs the public uptime and
+  certificate check every 5 minutes.
 - Install the units under `/etc/systemd/system/`, put the environment in
-  `/etc/tillsamanas/backup.env` and `/etc/tillsamanas/restore-drill.env`, then:
+  `/etc/tillsamanas/backup.env` and `/etc/tillsamanas/restore-drill.env`, and
+  put `ENDPOINT_URLS` (or `PUBLIC_WEB_URL`/`PUBLIC_API_URL`) plus
+  `OPS_ALERT_WEBHOOK_URL` in `/etc/tillsamanas/endpoint.env`, then:
+
+Make the scripts executable when the checkout did not preserve the mode:
+`chmod +x scripts/backup/*.sh scripts/ops/*.sh`.
 
 ```bash
 systemctl daemon-reload
 systemctl enable --now tillsamanas-backup-frequent.timer tillsamanas-backup.timer \
-  tillsamanas-restore-drill.timer tillsamanas-restore-drill-check.timer
+  tillsamanas-restore-drill.timer tillsamanas-restore-drill-check.timer \
+  tillsamanas-endpoint-check.timer
 systemctl list-timers 'tillsamanas-*'
 ```
 
@@ -46,6 +54,32 @@ systemctl status tillsamanas-backup-frequent.service
 journalctl -u tillsamanas-backup-frequent.service
 journalctl -u tillsamanas-restore-drill.service
 ```
+
+## Prove operations
+
+Documentation cannot show that a timer is enabled or that an alert reached a
+human. `scripts/ops/verify-operations.sh` asks the host and writes one report:
+
+```bash
+OPS_ALERT_WEBHOOK_URL='https://...' \
+ENDPOINT_URLS='https://tillsamanas.se https://api.tillsamanas.se/api/ready' \
+bash /opt/tillsamanas/backend/scripts/ops/verify-operations.sh
+```
+
+It checks every timer (`is-enabled`, `is-active`, next and last run), runs the
+freshness gate, requires a recent restore report with `RESULT=PASS`, checks the
+public URLs and certificate expiry, and sends one clearly labelled test alert.
+The report goes to `backups/ops/ops-proof-<stamp>.md` and ends with
+`RESULT=PASS` only when every row passed; keep it with the release record.
+
+`scripts/ops/check-endpoints.sh` is the uptime and certificate half, and
+`tillsamanas-endpoint-check.timer` runs it every five minutes. It fails when a
+public URL does not answer 2xx or a certificate expires within
+`CERT_MIN_DAYS` (default 21), and alerts through the same webhook.
+
+A proof report and a restore report answer different questions: the proof
+shows the timers and alerts are real, the `restore-drill-*.txt` report shows
+the artifact restored. Keep one of each with the release.
 
 ## Restore
 
