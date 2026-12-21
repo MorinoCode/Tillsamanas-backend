@@ -126,6 +126,7 @@
   "services": [
     "accountDeletion.ts",
     "appealTokens.ts",
+    "attendanceHistory.ts",
     "authDeployment.ts",
     "authMetrics.ts",
     "authTokens.ts",

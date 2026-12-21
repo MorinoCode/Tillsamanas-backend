@@ -88,6 +88,19 @@ describe('events', () => {
       { userId: 'u2', event: { id: 'e2', title: 'Later', startsAt: future(48 * 60), hostId: 'u1', attendees: [{ id: 'a' }] } },
       { userId: 'u2', event: { id: 'e3', title: 'Earlier', startsAt: future(24 * 60), hostId: 'u1', attendees: [{ id: 'b' }] } },
     ]);
+    prismaMock.attendanceRecord.groupBy
+      .mockResolvedValueOnce([
+        { userId: 'u2', kind: 'JOINED', _count: { _all: 3 } },
+        { userId: 'u2', kind: 'CANCELLED', _count: { _all: 2 } },
+      ])
+      .mockResolvedValueOnce([{ userId: 'u2', _count: { _all: 1 } }]);
+    prismaMock.attendanceRecord.findMany.mockResolvedValue([
+      {
+        leadMinutes: 60,
+        createdAt: new Date('2026-11-03T09:30:00.000Z'),
+        event: { startsAt: new Date('2026-11-02T12:00:00.000Z') },
+      },
+    ]);
 
     const res = await request(app).get('/api/v1/events/e1').set(authHeader(token));
     expect(res.status).toBe(200);
@@ -97,6 +110,18 @@ describe('events', () => {
       hostedEventCount: 2,
       approvedRsvpCount: 2,
       sharedEventCount: 2,
+      attendance: {
+        joined: 3,
+        cancelled: 2,
+        lateCancelled: 1,
+        recent: [
+          {
+            startsAt: '2026-11-02T12:00:00.000Z',
+            createdAt: '2026-11-03T09:30:00.000Z',
+            leadMinutes: 60,
+          },
+        ],
+      },
     });
     expect(res.body.data.attendees[0].context.sharedEvents.map((row: any) => row.id)).toEqual([
       'e3',
@@ -410,13 +435,55 @@ describe('events', () => {
     const joined = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
     expect(joined.status).toBe(200);
     expect(joined.body.data.isGoing).toBe(true);
+    expect(prismaMock.attendanceRecord.create).toHaveBeenCalledWith({
+      data: { eventId: 'e1', userId: 'u1', kind: 'JOINED', actor: 'MEMBER', leadMinutes: null },
+    });
 
+    prismaMock.attendanceRecord.create.mockClear();
     prismaMock.event.findUnique.mockResolvedValueOnce(event());
-    prismaMock.eventAttendee.findUnique.mockResolvedValueOnce({ status: 'APPROVED' });
+    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'APPROVED' });
     prismaMock.eventAttendee.delete.mockResolvedValue({});
     const left = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
     expect(left.body.data.isGoing).toBe(false);
     expect(left.body.message).toMatch(/Left/);
+    expect(prismaMock.attendanceRecord.create).toHaveBeenCalledWith({
+      data: {
+        eventId: 'e1',
+        userId: 'u1',
+        kind: 'CANCELLED',
+        actor: 'MEMBER',
+        leadMinutes: expect.any(Number),
+      },
+    });
+  });
+
+  it('writes no attendance fact for a pending request or a duplicate join', async () => {
+    const token = loginAs();
+    prismaMock.event.findUnique.mockResolvedValueOnce(event({ joinPolicy: 'APPROVAL' }));
+    prismaMock.block.count.mockResolvedValue(0);
+    prismaMock.eventAttendee.findUnique.mockResolvedValueOnce({ status: 'PENDING' });
+    prismaMock.eventAttendee.delete.mockResolvedValueOnce({});
+    const leftPending = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
+    expect(leftPending.status).toBe(200);
+    expect(leftPending.body.data.rsvpStatus).toBeNull();
+    expect(prismaMock.attendanceRecord.create).not.toHaveBeenCalled();
+
+    prismaMock.event.findUnique.mockResolvedValue(event({ spotsLeft: 5 }));
+    prismaMock.eventAttendee.findUnique.mockResolvedValueOnce(null);
+    prismaMock.eventAttendee.findFirst.mockResolvedValue(null);
+    prismaMock.eventAttendee.count.mockResolvedValue(1);
+    prismaMock.eventAttendee.create.mockRejectedValueOnce({ code: 'P2002' });
+    const duplicate = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
+    expect(duplicate.status).toBe(200);
+    expect(prismaMock.attendanceRecord.create).not.toHaveBeenCalled();
+
+    // A host's own auto-approved row is not guest attendance history.
+    prismaMock.event.findUnique.mockResolvedValueOnce(event({ hostId: 'u1' }));
+    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'APPROVED' });
+    prismaMock.eventAttendee.delete.mockResolvedValue({});
+    const hostLeave = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
+    expect(hostLeave.status).toBe(200);
+    expect(prismaMock.attendanceRecord.create).not.toHaveBeenCalled();
   });
 
   it('requests approval and notifies the host', async () => {
@@ -483,6 +550,9 @@ describe('events', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ userId: 'u2', status: 'APPROVED', reason: 'welcome' });
     expect(prismaMock.notification.create).toHaveBeenCalled();
+    expect(prismaMock.attendanceRecord.create).toHaveBeenCalledWith({
+      data: { eventId: 'e1', userId: 'u2', kind: 'JOINED', actor: 'HOST', leadMinutes: null },
+    });
   });
 
   it('guards attendee decisions and maps transaction outcomes', async () => {

@@ -5,6 +5,7 @@ import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { emitNotificationFrame } from '../../services/notificationFrames';
 import { getSocketIO } from '../chat/chat.gateway';
 import { attendeeDecisionSchema, MAX_DECISION_REASON } from './events.schemas';
+import { recordAttendance } from '../../services/attendanceHistory';
 
 async function decideAttendee(
   req: AuthenticatedRequest,
@@ -87,6 +88,14 @@ async function decideAttendee(
         },
       });
       if (decided.count === 0) return 'decided' as const;
+      if (approve) {
+        await recordAttendance(tx, {
+          eventId: id,
+          userId,
+          kind: 'JOINED',
+          actor: 'HOST',
+        });
+      }
       const notice = await tx.notification.create({
         data: {
           userId: attendee.userId,

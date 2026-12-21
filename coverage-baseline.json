@@ -412,6 +412,50 @@
       },
       "tests": 953,
       "files": 68
+    },
+    {
+      "label": "read-only console consolidation pass",
+      "date": "2026-12-14",
+      "branches": {
+        "covered": 3829,
+        "total": 3829
+      },
+      "statements": {
+        "covered": 5070,
+        "total": 5070
+      },
+      "functions": {
+        "covered": 777,
+        "total": 777
+      },
+      "lines": {
+        "covered": 4699,
+        "total": 4699
+      },
+      "tests": 954,
+      "files": 68
+    },
+    {
+      "label": "attendance history pass",
+      "date": "2026-12-14",
+      "branches": {
+        "covered": 3849,
+        "total": 3849
+      },
+      "statements": {
+        "covered": 5109,
+        "total": 5109
+      },
+      "functions": {
+        "covered": 783,
+        "total": 783
+      },
+      "lines": {
+        "covered": 4735,
+        "total": 4735
+      },
+      "tests": 959,
+      "files": 69
     }
   ]
 }

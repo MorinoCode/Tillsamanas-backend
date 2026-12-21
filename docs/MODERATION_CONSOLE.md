@@ -1,7 +1,17 @@
 # Moderation queue and console
 
 This is the operator runbook for reports (step 2a) and for reporter feedback and
-appeals (step 2b). It is intentionally a thin console, not a full admin panel.
+appeals (step 2b).
+
+## One canonical surface
+
+The admin app in `admin/` is the operations desk: it is where reports, host
+reviews and appeals are decided. The API also serves a deliberately read-only
+console at `MODERATION_CONSOLE_URL`. It is the break-glass view for the case
+where the admin app is unavailable; it makes no moderation decision. Viewing
+evidence is still an audited read: it writes one `EVIDENCE_VIEWED` row per view.
+Both surfaces use the same moderation API, and the admin app has its own test
+suite, so the read-only console carries a much smaller drift and test surface.
 
 ## Source layout
 
@@ -73,29 +83,29 @@ message, event or profile was deleted afterwards.
 
 ## Console actions
 
-The console supports: newest/unread/urgent/overdue report queues, report detail, mark read,
-view evidence, resolve (optional note, optional hide), dismiss, host-review
-approve/reject, the appeals queue, and the moderator sign-in audit.
+The break-glass console supports only reads: newest/unread/urgent/overdue
+report queues, report detail, evidence, host reviews, appeals, the moderator
+session inventory, and the sign-in audit. It has no decision controls and no
+re-authentication form. The only POSTs its script can send are sign-in, MFA and
+sign-out; a unit test pins that contract, and the browser suite asserts that a
+report, host review and appeal open without a Resolve, Approve or Accept
+button.
 
-Opening a report detail is read-only. `POST /moderation/reports/:id/read` is the
-only transition that sets `readAt` and writes `REPORT_READ`, so the console's
-Mark read button is what marks a report read and moves it out of Unread.
-Resolving or dismissing a report, approving or rejecting a host review,
-accepting or rejecting an appeal, and revoking a session all open a localized
-confirmation dialog first. Cancel or Escape closes it without sending a
-request; the confirm button names the action, not a generic “OK”.
-
-The header shows the signed-in moderator and a localized Sign out button. It
-calls `POST /moderation/auth/logout`, revokes the session server-side, clears
-the cookie and returns to the sign-in shell. If the request fails, the console
-stays signed in and shows the localized failure; it never hides a live session
-without revoking it.
+Decisions stay in the admin app: resolve or dismiss a report, approve or reject
+a host review, accept or reject an appeal, revoke a session, mark a report read
+and apply a suspension. Each one re-authenticates and confirms there.
 
 Useful deep links (also used by alert emails):
 
 - `?report=<id>` opens a report.
 - `?appeal=<id>` opens an appeal.
 - `?hostReview=<id>` opens the host-review tab.
+
+The header shows the signed-in moderator and a localized Sign out button. It
+calls `POST /moderation/auth/logout`, revokes the session server-side, clears
+the cookie and returns to the sign-in shell. If the request fails, the console
+stays signed in and shows the localized failure; it never hides a live session
+without revoking it.
 
 ## Reporter outcomes (2b)
 
@@ -178,8 +188,9 @@ ops monitor. The window is owned by
 effect on the next request instead of waiting for the JWT. Sessions record IP,
 user agent, `lastSeenAt`, idle expiry (`MODERATOR_SESSION_IDLE_MINUTES`, default
 30) and absolute expiry (`MODERATOR_SESSION_ABSOLUTE_HOURS`, default 8). The
-console lists that inventory and can revoke another session; a login from an
-unseen IP triggers an alert, and using a valid session from a different
+console lists that inventory read-only; session revocation is done in the
+admin app or by sign-out. A login from an unseen IP triggers an alert, and
+using a valid session from a different
 recorded IP/device writes a one-time `NEW_IP` drift audit row plus a
 `session_drift` security alert; the request is still allowed. The address is
 not a hard session binding because an allowlisted operator may legitimately
@@ -234,17 +245,16 @@ With the API running in test mode (`RATE_LIMITS_DISABLED=1`,
    contains challenge/MFA/session rows.
 3. Open the overdue queue, view evidence, and confirm one
    `EVIDENCE_VIEWED` row per view in `/moderation/actions`.
-4. Immediately try to resolve a report: confirm the localized action dialog,
-   then the first destructive action must open the password + code form.
-   Re-authenticate (the current TOTP step is accepted), resolve it, and confirm
-   the reporter has a `REPORT_RESOLVED` notification and a `report_outcome`
-   outbox row. After five minutes the same action must require re-authentication
-   again. Cancel the dialog once and verify no request is sent.
+4. Open a report in the console and confirm it shows evidence but no decision
+   button. Make the same decision in the admin app: the first destructive
+   action must ask for the password + code, then resolve it, and confirm the
+   reporter has a `REPORT_RESOLVED` notification and a `report_outcome` outbox
+   row.
 5. Suspend an account, take the appeal link from `account_suspended` mail,
    submit an appeal with no session, confirm it is in `/moderation/appeals`, and
-   decide it; confirm the audit row.
-6. Approve a host review, then reject a second request; `canHostOverride` stays
-   true.
+   decide it in the admin app; confirm the audit row.
+6. Approve a host review in the admin app, then reject a second request;
+   `canHostOverride` stays true.
 
 The acceptance suite (`npm run test:safety`) covers the sign-in/MFA/session,
 re-auth, spoofed X-Forwarded-For and queue checks, plus 200 pending reports

@@ -235,10 +235,24 @@ describe('users', () => {
     prismaMock.report.findMany.mockResolvedValue([]);
     prismaMock.notification.findMany.mockResolvedValue([]);
     prismaMock.session.findMany.mockResolvedValue([]);
+    prismaMock.attendanceRecord.findMany.mockResolvedValue([
+      {
+        kind: 'CANCELLED',
+        actor: 'MEMBER',
+        leadMinutes: 90,
+        createdAt: NOW,
+        event: { id: 'e1', title: 'Fika', startsAt: NOW },
+      },
+    ]);
     const res = await request(app).get('/api/v1/users/me/export').set(authHeader(token));
     expect(res.status).toBe(200);
     expect(res.headers['content-disposition']).toContain('tillsamanas-export-');
     expect(res.body.account.email).toBe('u1@example.test');
+    expect(res.body.attendanceRecords).toHaveLength(1);
+    expect(res.body.attendanceRecords[0]).toMatchObject({ kind: 'CANCELLED', leadMinutes: 90 });
+    expect(prismaMock.attendanceRecord.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: 'u1' } })
+    );
     expect(prismaMock.event.findMany).toHaveBeenCalled();
     expect(prismaMock.report.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { reporterId: 'u1' } })
