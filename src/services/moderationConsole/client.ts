@@ -38,27 +38,6 @@ export const CONSOLE_JS = `(function () {
   function reasonLabel(value) {
     return copy(enumKey('reason', value)) || String(value || '');
   }
-  function askConfirm(actionKey) {
-    var dialog = el('confirm');
-    var text = el('confirm-text');
-    var cancel = el('confirm-cancel');
-    var ok = el('confirm-ok');
-    var action = copy(actionKey);
-    var message = format('confirmMessage', { action: action });
-    if (!dialog || !text || typeof dialog.showModal !== 'function') {
-      return Promise.resolve(window.confirm(message));
-    }
-    text.textContent = message;
-    if (ok) ok.textContent = action || copy('confirmAction');
-    dialog.returnValue = '';
-    dialog.showModal();
-    if (cancel) cancel.focus();
-    return new Promise(function (resolve) {
-      dialog.addEventListener('close', function onClose() {
-        resolve(dialog.returnValue === 'confirm');
-      }, { once: true });
-    });
-  }
   function clearConnection() {
     var banner = el('connection');
     rateUrl = '';
@@ -126,19 +105,7 @@ export const CONSOLE_JS = `(function () {
       return response.json().catch(function () { return {}; }).then(function (json) {
         // A stale 401 from the previous session must not sign out a newer
         // sign-in that has already replaced the cookie.
-        if (response.status === 401 && epoch === sessionEpoch && path.indexOf('/auth/reauth') !== 0) { showSignIn(); }
-        if (response.status === 403 && json.code === 'REAUTH_REQUIRED') {
-          status(copy('reauthRequired'));
-          var reauthStatus = el('reauth-status');
-          if (reauthStatus) reauthStatus.textContent = copy('reauthStatusRequired');
-          // The queue-level form is outside the detail panel so a host-review
-          // row action can recover without opening a report or appeal first.
-          var reauth = el('reauth');
-          if (reauth) {
-            reauth.scrollIntoView({ block: 'nearest' });
-            el('reauth-password').focus();
-          }
-        }
+        if (response.status === 401 && epoch === sessionEpoch) { showSignIn(); }
         return { ok: response.ok, status: response.status, json: json };
       });
     }).catch(function () {
@@ -285,6 +252,7 @@ export const CONSOLE_JS = `(function () {
         openReport(row.id);
       }, true));
       tr.appendChild(actions);
+      tr.className = 'clickable';
       tr.addEventListener('click', function () { openReport(row.id); });
       body.appendChild(tr);
     });
@@ -304,7 +272,7 @@ export const CONSOLE_JS = `(function () {
   }
 
   function renderHostRows(rows) {
-    head([copy('colWhen'), copy('colMember'), copy('colNote'), copy('colStatus'), '']);
+    head([copy('colWhen'), copy('colMember'), copy('colNote'), copy('colStatus')]);
     var body = el('list-body');
     clear(body);
     rows.forEach(function (row) {
@@ -317,18 +285,6 @@ export const CONSOLE_JS = `(function () {
       tr.appendChild(cell((row.user && row.user.name) || row.userId));
       tr.appendChild(cell(row.note || ''));
       tr.appendChild(cell(valueLabel(row.status)));
-      var actions = document.createElement('td');
-      if (row.status === 'PENDING') {
-        actions.appendChild(button(copy('approve'), function (event) {
-          event.stopPropagation();
-          decideHost(row.id, 'approve');
-        }));
-        actions.appendChild(button(copy('reject'), function (event) {
-          event.stopPropagation();
-          decideHost(row.id, 'reject');
-        }, true));
-      }
-      tr.appendChild(actions);
       body.appendChild(tr);
     });
   }
@@ -343,22 +299,14 @@ export const CONSOLE_JS = `(function () {
       tr.appendChild(cell((row.user && row.user.name) || row.userId));
       tr.appendChild(cell(row.suspensionReason));
       tr.appendChild(cell(valueLabel(row.status)));
-      var actions = document.createElement('td');
       if (row.status === 'PENDING') {
+        var actions = document.createElement('td');
         actions.appendChild(button(copy('open'), function (event) {
           event.stopPropagation();
           openAppeal(row.id);
         }));
-        actions.appendChild(button(copy('accept'), function (event) {
-          event.stopPropagation();
-          decideAppeal(row.id, 'accept');
-        }));
-        actions.appendChild(button(copy('reject'), function (event) {
-          event.stopPropagation();
-          decideAppeal(row.id, 'reject');
-        }, true));
+        tr.appendChild(actions);
       }
-      tr.appendChild(actions);
       body.appendChild(tr);
     });
   }
@@ -379,7 +327,7 @@ export const CONSOLE_JS = `(function () {
   }
 
   function renderSessionRows(rows) {
-    head([copy('colCreated'), copy('colIp'), copy('colDevice'), copy('colIdle'), copy('colAbsolute'), copy('colCurrent'), '']);
+    head([copy('colCreated'), copy('colIp'), copy('colDevice'), copy('colIdle'), copy('colAbsolute'), copy('colCurrent')]);
     var body = el('list-body');
     clear(body);
     rows.forEach(function (row) {
@@ -390,14 +338,6 @@ export const CONSOLE_JS = `(function () {
       tr.appendChild(cell(date(row.idleExpiresAt), 'nowrap'));
       tr.appendChild(cell(date(row.absoluteExpiresAt), 'nowrap'));
       tr.appendChild(cell(copy(row.current ? 'valueYes' : (row.revokedAt ? 'valueRevoked' : 'valueNo'))));
-      var actions = document.createElement('td');
-      if (!row.current && !row.revokedAt) {
-        actions.appendChild(button(copy('revoke'), function (event) {
-          event.stopPropagation();
-          revokeSession(row.id);
-        }, true));
-      }
-      tr.appendChild(actions);
       body.appendChild(tr);
     });
   }
@@ -441,8 +381,6 @@ export const CONSOLE_JS = `(function () {
       if (!result.ok) { status(failure('loadFailed', result.status)); return; }
       var row = result.json.data;
       el('detail-title').textContent = format('reportTitle', { id: row.id });
-      el('detail-note').value = '';
-      el('detail-hide').checked = false;
       var meta = el('detail-meta');
       clear(meta);
       [
@@ -465,38 +403,10 @@ export const CONSOLE_JS = `(function () {
       });
       var actions = el('detail-actions');
       clear(actions);
-      actions.appendChild(button(copy('markRead'), function () { markRead(row.id); }, true));
       actions.appendChild(button(copy('viewEvidence'), function () { viewEvidence(row.id); }, true));
-      if (row.status === 'PENDING') {
-        actions.appendChild(button(copy('resolve'), function () { resolveReport(row.id); }));
-        actions.appendChild(button(copy('dismiss'), function () { dismissReport(row.id); }, true));
-      }
       el('detail-json').hidden = true;
       status('');
     });
-  }
-
-  function markRead(id) {
-    return api('/reports/' + encodeURIComponent(id) + '/read', { method: 'POST' }).then(function (result) {
-      status(result.ok ? copy('markedRead') : copy('couldNotMarkRead'));
-      if (result.ok) {
-        loadList(true);
-        loadStats();
-        if (state.detailId === id) {
-          refreshDetailReadAt(result.json.data && result.json.data.readAt);
-        }
-      }
-    });
-  }
-
-  function refreshDetailReadAt(readAt) {
-    var terms = el('detail-meta').querySelectorAll('dt');
-    for (var i = 0; i < terms.length; i += 1) {
-      if (terms[i].textContent !== copy('metaReadAt')) continue;
-      var value = terms[i].nextElementSibling;
-      if (value) value.textContent = date(readAt || Date.now());
-      return;
-    }
   }
 
   function viewEvidence(id) {
@@ -509,61 +419,6 @@ export const CONSOLE_JS = `(function () {
     });
   }
 
-  function decisionNote() {
-    return el('detail-note').value.trim();
-  }
-
-  function resolveReport(id) {
-    var note = decisionNote();
-    var hideTarget = el('detail-hide').checked;
-    return askConfirm('resolve').then(function (confirmed) {
-      if (!confirmed) return;
-      return api('/reports/' + encodeURIComponent(id) + '/resolve', {
-        method: 'POST',
-        body: { note: note || undefined, hideTarget: hideTarget }
-      }).then(function (result) {
-        status(result.ok ? copy('reportResolved') : failure('couldNotResolve', result.status));
-        if (result.ok) {
-          el('detail').hidden = true;
-          loadList(true);
-          loadStats();
-        }
-      });
-    });
-  }
-
-  function dismissReport(id) {
-    var note = decisionNote();
-    return askConfirm('dismiss').then(function (confirmed) {
-      if (!confirmed) return;
-      return api('/reports/' + encodeURIComponent(id) + '/dismiss', {
-        method: 'POST',
-        body: { note: note || undefined }
-      }).then(function (result) {
-        status(result.ok ? copy('reportDismissed') : failure('couldNotDismiss', result.status));
-        if (result.ok) {
-          el('detail').hidden = true;
-          loadList(true);
-          loadStats();
-        }
-      });
-    });
-  }
-
-  function decideHost(id, decision) {
-    var action = decision === 'approve' ? 'approve' : 'reject';
-    return askConfirm(action).then(function (confirmed) {
-      if (!confirmed) return;
-      return api('/host-reviews/' + encodeURIComponent(id) + '/' + decision, { method: 'POST' }).then(function (result) {
-        setStatus(result.ok ? copy(decision === 'approve' ? 'hostApproved' : 'hostRejected') : failure('couldNotDecide', result.status));
-        if (result.ok) {
-          loadList(true);
-          loadStats();
-        }
-      });
-    });
-  }
-
   function openAppeal(id) {
     state.detailId = id;
     state.detailKind = 'appeal';
@@ -573,8 +428,6 @@ export const CONSOLE_JS = `(function () {
       if (!result.ok) { status(failure('loadFailed', result.status)); return; }
       var row = result.json.data;
       el('detail-title').textContent = format('appealTitle', { id: row.id });
-      el('detail-note').value = '';
-      el('detail-hide').checked = false;
       var meta = el('detail-meta');
       clear(meta);
       [
@@ -595,27 +448,8 @@ export const CONSOLE_JS = `(function () {
       });
       var actions = el('detail-actions');
       clear(actions);
-      if (row.status === 'PENDING') {
-        actions.appendChild(button(copy('acceptLift'), function () { decideAppeal(row.id, 'accept'); }));
-        actions.appendChild(button(copy('reject'), function () { decideAppeal(row.id, 'reject'); }, true));
-      }
       el('detail-json').hidden = true;
       status('');
-    });
-  }
-
-  function decideAppeal(id, decision) {
-    var note = decisionNote();
-    var action = decision === 'accept' ? 'acceptLift' : 'reject';
-    return askConfirm(action).then(function (confirmed) {
-      if (!confirmed) return;
-      return api('/appeals/' + encodeURIComponent(id) + '/' + decision, {
-        method: 'POST',
-        body: { note: note || undefined }
-      }).then(function (result) {
-        status(result.ok ? copy(decision === 'accept' ? 'appealAccepted' : 'appealRejected') : failure('couldNotDecide', result.status));
-        if (result.ok) { loadList(true); loadStats(); openAppeal(id); }
-      });
     });
   }
 
@@ -684,33 +518,6 @@ export const CONSOLE_JS = `(function () {
     });
   });
 
-  function reauthenticate() {
-    var password = el('reauth-password').value;
-    var code = el('reauth-code').value.trim();
-    if (!password || !code) { el('reauth-status').textContent = copy('reauthPasswordCode'); return; }
-    el('reauth-status').textContent = copy('checking');
-    api('/auth/reauth', { method: 'POST', body: { password: password, code: code } }).then(function (result) {
-      el('reauth-status').textContent = result.ok
-        ? copy('reauthenticated')
-        : failure('couldNotReauth', result.status);
-      if (result.ok) {
-        el('reauth-password').value = '';
-        el('reauth-code').value = '';
-      }
-    });
-  }
-
-  function revokeSession(id) {
-    askConfirm('revoke').then(function (confirmed) {
-      if (!confirmed) return;
-      api('/auth/sessions/' + encodeURIComponent(id) + '/revoke', { method: 'POST' }).then(function (result) {
-        setStatus(result.ok ? copy('sessionRevoked') : failure('couldNotRevoke', result.status));
-        if (result.ok) loadList(true);
-      });
-    });
-  }
-
-  el('reauth-button').addEventListener('click', reauthenticate);
   el('signout').addEventListener('click', logOut);
 
   el('tabs').addEventListener('click', function (event) {

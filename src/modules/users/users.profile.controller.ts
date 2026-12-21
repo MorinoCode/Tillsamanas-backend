@@ -161,6 +161,7 @@ export const profileMethods = {
       const [
         hostedEvents,
         rsvps,
+        attendanceRecords,
         invitesSent,
         invitesReceived,
         conversations,
@@ -180,6 +181,17 @@ export const profileMethods = {
             joinedAt: true,
             event: { select: { id: true, title: true, startsAt: true, city: true } }
           }
+        }),
+        prisma.attendanceRecord.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            kind: true,
+            actor: true,
+            leadMinutes: true,
+            createdAt: true,
+            event: { select: { id: true, title: true, startsAt: true } },
+          },
         }),
         prisma.invite.findMany({
           where: { senderId: userId },
@@ -249,6 +261,7 @@ export const profileMethods = {
         account: serializeUser(user),
         hostedEvents,
         rsvps,
+        attendanceRecords,
         invitesSent,
         invitesReceived,
         conversations,

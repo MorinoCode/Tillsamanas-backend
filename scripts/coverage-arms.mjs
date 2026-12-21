@@ -279,6 +279,36 @@ const PASS_NOTES = {
   slots are at 100% through direct policy tests for longest-match ordering,
   missing policy lists, invalid origins and the production CORS fallback. No
   coverage ignore directive, threshold change or file exclusion was added.`,
+  'read-only console consolidation pass': `### What changed in this pass
+
+- The admin app is now the one canonical operations desk. The API console is a
+  read-only break-glass view: the re-authentication strip, decision note, hide
+  checkbox and confirm dialog were removed, together with every mutating call
+  except sign-in, MFA and sign-out.
+- One new unit test pins that contract: three POST literals, only the three auth
+  routes, and no resolve, dismiss, approve, reject, accept, suspend or revoke
+  call in the shell. The existing browser cases now assert the missing decision
+  controls and that opening a report, host review or appeal sends no mutation.
+- No production branch, threshold or file exclusion changed; the measured
+  totals stay at 100% and the test count rises by one.`,
+  'attendance history pass': `### What changed in this pass
+
+- Phase 2a adds the append-only \`AttendanceRecord\` table with a
+  \`BEFORE UPDATE OR DELETE\` trigger for every role. Direct joins, host
+  approvals, invite acceptance that yields an approved place, and cancellations
+  of an approved RSVP append \`JOINED\` or \`CANCELLED\` inside the same
+  transaction; a pending request, a decline, a duplicate join, and a host
+  leaving their own event write nothing. Cancel takes the same event advisory
+  lock as approval and re-reads the status inside it, so an approval that lands
+  mid-request still appends \`CANCELLED\`.
+- The host-only decision context now carries \`attendance\`: joined and cancelled
+  counts, late cancellations (under 24 hours before start), and up to five
+  recent cancellations with the event date, the recorded cancellation time and
+  lead time only. No event title is exposed. The member export includes the
+  member's own rows.
+- New service tests, controller assertions and modal tests cover both sides of
+  every new branch; the measured totals stay at 100% and the test count rises by
+  five.`,
 };
 
 const HINT = /(?:istanbul|[cv]8|node:coverage)\s+ignore\s+(if|else|next|file|start|stop)\b/;

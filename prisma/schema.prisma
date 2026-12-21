@@ -76,6 +76,19 @@ enum AttendeeStatus {
   REJECTED
 }
 
+// Append-only attendance facts. No row is ever updated or deleted by the API;
+// a database trigger rejects both operations even for the table owner.
+enum AttendanceKind {
+  JOINED
+  CANCELLED
+}
+
+enum AttendanceActor {
+  MEMBER
+  HOST
+  SYSTEM
+}
+
 enum ModerationTargetType {
   REPORT
   HOST_REVIEW
@@ -158,6 +171,7 @@ model User {
 
   hostedEvents        Event[]              @relation("HostedEvents")
   eventRsvps          EventAttendee[]
+  attendanceRecords   AttendanceRecord[]
   sentInvites         Invite[]             @relation("SentInvites")
   receivedInvites     Invite[]             @relation("ReceivedInvites")
   messages            Message[]
@@ -238,6 +252,7 @@ model Event {
   host      User            @relation("HostedEvents", fields: [hostId], references: [id], onDelete: Restrict)
   attendees EventAttendee[]
   invites   Invite[]
+  attendanceRecords AttendanceRecord[]
 
   // feeds filter by city/category and page by startsAt
   @@index([city, category, startsAt])
@@ -268,6 +283,25 @@ model EventAttendee {
   @@unique([eventId, userId])
   // "my events" / "going only" lookups by user
   @@index([userId])
+}
+
+// Append-only attendance facts (phase 2a). The API only inserts; a database
+// trigger rejects UPDATE and DELETE for every role, including the owner.
+model AttendanceRecord {
+  id          String          @id @default(uuid())
+  eventId     String
+  userId      String
+  kind        AttendanceKind
+  actor       AttendanceActor
+  // Minutes between the cancellation and the event start; null for joins.
+  leadMinutes Int?
+  createdAt   DateTime        @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([eventId, userId])
 }
 
 model Invite {

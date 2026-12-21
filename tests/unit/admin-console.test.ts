@@ -53,14 +53,10 @@ describe('admin console shell', () => {
     expect(CONSOLE_HTML).toContain('<meta name="robots" content="noindex,nofollow">');
     expect(CONSOLE_HTML).toContain('<title>{{title}}</title>');
     expect(CONSOLE_HTML).toContain('<html lang="{{lang}}" dir="{{dir}}">');
-    expect(CONSOLE_HTML).toContain('class="reauth-field"');
-    expect(CONSOLE_HTML).toContain('{{reauthCode}}');
-    expect(CONSOLE_HTML).toContain('placeholder="MFA"');
-    expect(CONSOLE_HTML).not.toContain('inputmode="numeric"');
+    expect(CONSOLE_HTML).toContain('{{readOnlyNote}}');
     expect(CONSOLE_HTML).toContain('inputmode="text"');
     expect(CONSOLE_HTML).toContain("data-copy='{{copyJson}}'");
     expect(CONSOLE_HTML).toContain('>{{retry}}</button>');
-    expect(CONSOLE_HTML).toContain('<dialog id="confirm"');
     expect(CONSOLE_HTML).toContain('class="langs"');
     expect(CONSOLE_HTML).toContain('id="signout"');
     expect(CONSOLE_HTML).toContain('id="login"');
@@ -83,13 +79,13 @@ describe('admin console shell', () => {
     for (const route of [
       '/auth/login',
       '/auth/mfa',
-      '/auth/reauth',
       '/auth/sessions',
       '/reports?queue=',
       '/host-reviews',
       '/appeals?limit=50',
       '/auth-events?limit=50',
       '/stats',
+      '/evidence',
     ]) {
       expect(CONSOLE_JS).toContain(route);
     }
@@ -98,7 +94,6 @@ describe('admin console shell', () => {
     expect(CONSOLE_JS).not.toContain('authorization');
     expect(CONSOLE_JS).toContain("credentials: 'same-origin'");
     expect(CONSOLE_JS).toContain("'x-requested-with': 'fetch'");
-    expect(CONSOLE_JS).toContain("path.indexOf('/auth/reauth') !== 0");
     expect(CONSOLE_JS).toContain("response.status === 401");
     expect(CONSOLE_JS).toContain("el('login-status').textContent = copy('verifying')");
     expect(CONSOLE_JS).toContain('showStatsUnavailable');
@@ -114,6 +109,32 @@ describe('admin console shell', () => {
     expect(CONSOLE_JS).not.toContain('Wait a moment, then try again.');
     expect(CONSOLE_JS).not.toContain('The queue on screen may be out of date');
     expect(CONSOLE_JS).toContain("window.addEventListener('offline'");
+  });
+
+  it('is read-only: no write control, and only the sign-in calls may mutate', () => {
+    for (const marker of ['<dialog', 'reauth', 'detail-note', 'detail-hide', 'confirm']) {
+      expect(CONSOLE_HTML).not.toContain(marker);
+    }
+    expect(CONSOLE_HTML).toContain('id="readonly"');
+    // Sign-in, MFA and sign-out are the only POSTs the shell may send.
+    expect(Array.from(CONSOLE_JS.matchAll(/method: 'POST'/g))).toHaveLength(3);
+    expect(CONSOLE_JS).toContain("API + '/auth/login'");
+    expect(CONSOLE_JS).toContain("API + '/auth/mfa'");
+    expect(CONSOLE_JS).toContain("api('/auth/logout', { method: 'POST' })");
+    for (const route of [
+      '/resolve',
+      '/dismiss',
+      '/read',
+      '/approve',
+      '/reject',
+      '/accept',
+      '/suspend',
+      '/unsuspend',
+      '/revoke',
+      '/reauth',
+    ]) {
+      expect(CONSOLE_JS, `no ${route} call in the break-glass shell`).not.toContain(route);
+    }
   });
 
   it('resolves the console locale from the query, then Accept-Language', () => {
@@ -180,7 +201,7 @@ describe('admin console shell', () => {
       expect(html).toContain(`data-locale="${locale}" data-dir="${copy.dir}"`);
       expect(html).toContain(`>${copy.strings.retry}</button>`);
       expect(html).toContain(`>${copy.strings.tabsNewest}</button>`);
-      expect(html).toContain(`>${copy.strings.confirmCancel}</button>`);
+      expect(html).toContain(`>${copy.strings.readOnlyNote}</p>`);
       expect(html).not.toMatch(/\{\{[a-z][a-zA-Z]*\}\}/);
 
       const attribute = /data-copy='([^']*)'/.exec(html)?.[1];
@@ -212,6 +233,18 @@ describe('admin console shell', () => {
       for (const match of CONSOLE_JS.matchAll(pattern)) used.add(match[1]);
     }
     for (const key of used) expect(english, `JS key ${key}`).toHaveProperty(key);
+    // The reverse: no retired action may keep its copy in the shipped shell.
+    const rendered = new Set(used);
+    for (const match of CONSOLE_HTML.matchAll(/\{\{([a-zA-Z-]+)\}\}/g)) {
+      rendered.add(match[1]);
+    }
+    // The connection banner chooses its key at runtime.
+    rendered.add('rate');
+    for (const key of Object.keys(english)) {
+      // Enum labels and the stat boxes are built at runtime from server values.
+      if (/^(value|reason|target|stat)[A-Z]/.test(key)) continue;
+      expect(rendered, `copy key ${key} is unused`).toContain(key);
+    }
     for (const locale of ['fa', 'sv', 'en'] as const) {
       expect(Object.keys(CONSOLE_COPY[locale].strings)).toEqual(Object.keys(english));
     }

@@ -91,8 +91,18 @@ total before the five-item display list, which is capped with `sharedEvents` so
 the UI can say how many more exist. `hostedEventCount` excludes cancelled and
 hidden events. The approved count is current attendance only: it excludes the
 guest's own hosted events and past rows, so it is not an attendance-history
-proxy. Attended/no-show/cancellation history is
-intentionally not promised until phase 2 adds an append-only attendance model.
+proxy. Phase 2a adds `context.attendance` for a pending guest, host only:
+append-only join/cancel facts in `AttendanceRecord` (`joined`, `cancelled`,
+`lateCancelled` under 24 hours before start, and up to five recent cancellations
+with the event date, the recorded cancellation time and lead time only, never an
+event title). Direct joins and host
+approvals append `JOINED`, and so does accepting an event invite that yields an
+approved place; a member cancelling an approved RSVP appends `CANCELLED`;
+pending requests, declines, duplicate joins and a host leaving their own event
+write nothing. The member's own rows appear in `GET /users/me/export`.
+Attended/no-show needs host close-out (phase 2b) and is intentionally not
+promised yet. The design, open product decisions and launch gate are in
+[`docs/PHASE2_ATTENDANCE.md`](../docs/PHASE2_ATTENDANCE.md).
 A decision reason is optional, kept on the current `EventAttendee` row as
 `decisionReason`, and carried in the guest's
 `EVENT_RSVP_APPROVED`/`REJECTED` notification; the host-review

@@ -15,3 +15,4 @@ process.env.MAIL_TRANSPORT = 'log';
 process.env.MAIL_PROVIDER = 'generic';
 process.env.CORS_ORIGIN = 'https://web.example.test';
 process.env.RATE_LIMITS_DISABLED = '1';
+process.env.AUTH_REFRESH_COOKIE = '';

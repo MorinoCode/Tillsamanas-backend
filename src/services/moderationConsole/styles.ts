@@ -45,18 +45,11 @@ table{width:100%;border-collapse:collapse;background:#fff}
 th,td{text-align:start;padding:8px 10px;border-bottom:1px solid #efece4;vertical-align:top}
 td{overflow-wrap:anywhere}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#6b675f;background:#faf9f6}
-tbody tr{cursor:pointer}
-tbody tr:hover{background:#faf9f6}
+tbody tr.clickable{cursor:pointer}
+tbody tr.clickable:hover{background:#faf9f6}
 tbody tr.focus{background:#fff6f5;outline:2px solid #b42318;outline-offset:-2px}
 td.nowrap{white-space:nowrap}
 .meta{display:grid;grid-template-columns:160px 1fr;gap:4px 12px;margin:8px 0 12px}
-.detail-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:8px 0}
-.detail-controls input[type=text]{flex:1 1 320px}
-.reauth{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;padding:8px;background:#faf9f6;border:1px solid #efece4;border-radius:8px}
-.reauth p{flex:1 0 100%;margin:0}
-.reauth label{flex:1 1 180px;min-width:180px;font-weight:600}
-.reauth label input{width:100%;min-width:0}
-.check{display:flex;align-items:center;gap:8px;font-weight:400;min-height:44px;cursor:pointer}
 .meta dt{font-weight:600;color:#6b675f}
 .meta dd{margin:0;overflow-wrap:anywhere}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
@@ -71,11 +64,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#faf9f6;border:1px so
   .meta{grid-template-columns:1fr;gap:2px}
   .meta dt{margin-top:8px}
   .detail-head{align-items:flex-start}
-  .detail-controls input[type=text]{flex-basis:100%;width:100%}
-  .reauth label{min-width:0;width:100%}
   button,input{min-height:44px}
   button{padding:9px 14px}
-  .check input{min-height:0;width:20px;height:20px}
   .table-wrap{overflow:visible;border:0;background:transparent}
   table,thead,tbody,tr,td{display:block;width:100%}
   thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
@@ -85,17 +75,5 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#faf9f6;border:1px so
   #list td[data-label]::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#6b675f}
   #list td.nowrap{white-space:normal}
   #list td button{margin-right:6px;margin-top:4px}
-}
-dialog{border:0;border-radius:12px;padding:0;width:min(440px,calc(100vw - 32px));max-width:calc(100vw - 32px);box-shadow:0 20px 60px rgba(0,0,0,.35)}
-dialog::backdrop{background:rgba(0,0,0,.45)}
-dialog form{display:grid;gap:12px;padding:20px;background:#fff}
-dialog h2{margin:0}
-dialog p{margin:0;color:#4a463f;overflow-wrap:anywhere}
-dialog .actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:4px 0 0}
-dialog .actions button{min-height:44px}
-@media (max-width:480px){
-  .reauth label,.reauth button{flex:1 0 100%;width:100%}
-  #reauth-status{flex:1 0 100%}
-  dialog .actions button{flex:1 1 100%}
 }
 `;

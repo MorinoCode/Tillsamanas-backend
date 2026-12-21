@@ -46,6 +46,7 @@ export const CONSOLE_HTML = `<!doctype html>
 
   <section id="app" hidden>
     <div id="sla" class="banner"></div>
+    <p id="readonly" class="muted">{{readOnlyNote}}</p>
     <div class="stats" id="stats"></div>
 
     <nav class="tabs" id="tabs">
@@ -71,44 +72,18 @@ export const CONSOLE_HTML = `<!doctype html>
       </table>
     </div>
 
-    <div id="reauth" class="reauth">
-      <p class="muted">{{reauthNote}}</p>
-      <label class="reauth-field">{{reauthPassword}}
-        <input id="reauth-password" type="password" autocomplete="current-password" placeholder="{{password}}">
-      </label>
-      <label class="reauth-field">{{reauthCode}}
-        <input id="reauth-code" inputmode="text" autocapitalize="characters" spellcheck="false" autocomplete="one-time-code" maxlength="32" placeholder="MFA">
-      </label>
-      <button type="button" id="reauth-button" class="secondary">{{reauthButton}}</button>
-      <span id="reauth-status" class="muted" role="status"></span>
-    </div>
-
     <section id="detail" class="card" hidden>
       <div class="detail-head">
         <h2 id="detail-title"></h2>
         <button type="button" id="detail-close">{{close}}</button>
       </div>
       <dl id="detail-meta" class="meta"></dl>
-      <div class="detail-controls">
-        <input id="detail-note" type="text" maxlength="2000" placeholder="{{decisionNote}}">
-        <label class="check"><input id="detail-hide" type="checkbox"> {{hideTarget}}</label>
-      </div>
       <div id="detail-actions" class="actions"></div>
       <pre id="detail-json" hidden></pre>
       <p id="detail-status" class="muted" role="status"></p>
     </section>
   </section>
 </main>
-<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-  <form method="dialog">
-    <h2 id="confirm-title">{{confirmTitle}}</h2>
-    <p id="confirm-text"></p>
-    <div class="actions">
-      <button value="cancel" class="secondary" id="confirm-cancel">{{confirmCancel}}</button>
-      <button value="confirm" id="confirm-ok">{{confirmAction}}</button>
-    </div>
-  </form>
-</dialog>
 <script src="/api/v1/moderation/console.js"></script>
 </body>
 </html>

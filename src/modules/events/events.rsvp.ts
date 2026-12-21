@@ -5,6 +5,7 @@ import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { emitNotificationFrame } from '../../services/notificationFrames';
 import { getSocketIO } from '../chat/chat.gateway';
 import { eventHasBlockedAttendee, isBlockedPair } from './events.shared';
+import { recordAttendance } from '../../services/attendanceHistory';
 
 /** Join, leave and request-a-place behaviour. */
 export const rsvpHandlers = {
@@ -93,9 +94,34 @@ export const rsvpHandlers = {
       let isGoing = false;
       let rsvpStatus: 'PENDING' | 'APPROVED' | null = null;
       if (existingRSVP) {
+        const leadMinutes = Math.max(
+          0,
+          Math.round((event.startsAt.getTime() - Date.now()) / 60_000)
+        );
         try {
-          await prisma.eventAttendee.delete({
-            where: { eventId_userId: { eventId: id, userId } },
+          await prisma.$transaction(async (tx) => {
+            // Serialize with host approval. The status read above is outside
+            // this lock, so a request can become APPROVED in between; the
+            // delete must still append the cancellation in that case.
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
+            const current = await tx.eventAttendee.findUnique({
+              where: { eventId_userId: { eventId: id, userId } },
+              select: { status: true },
+            });
+            // A pending request is not a join, and a host leaving their own
+            // event is not attendance history, so neither writes a fact.
+            if (current?.status === 'APPROVED' && event.hostId !== userId) {
+              await recordAttendance(tx, {
+                eventId: id,
+                userId,
+                kind: 'CANCELLED',
+                actor: 'MEMBER',
+                leadMinutes,
+              });
+            }
+            await tx.eventAttendee.delete({
+              where: { eventId_userId: { eventId: id, userId } },
+            });
           });
         } catch (err: any) {
           if (err?.code !== 'P2025') throw err;
@@ -134,12 +160,24 @@ export const rsvpHandlers = {
             if (attending >= fresh.spotsLeft) return 'full';
           }
           const requestedStatus = fresh.joinPolicy === 'APPROVAL' ? 'PENDING' : 'APPROVED';
+          let created = false;
           try {
             await tx.eventAttendee.create({
               data: { eventId: id, userId, status: requestedStatus },
             });
+            created = true;
           } catch (err: any) {
             if (err?.code !== 'P2002') throw err;
+          }
+          // A duplicate create means another request already holds the row; it
+          // must not append a second JOINED fact.
+          if (created && requestedStatus === 'APPROVED') {
+            await recordAttendance(tx, {
+              eventId: id,
+              userId,
+              kind: 'JOINED',
+              actor: 'MEMBER',
+            });
           }
           return requestedStatus === 'PENDING' ? 'requested' : 'joined';
         });

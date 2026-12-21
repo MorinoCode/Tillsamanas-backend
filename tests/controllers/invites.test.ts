@@ -345,8 +345,38 @@ describe('invites', () => {
     expect(prismaMock.eventAttendee.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ eventId: 'e1', userId: 'u2', status: 'APPROVED' }),
     });
+    expect(prismaMock.attendanceRecord.create).toHaveBeenCalledWith({
+      data: { eventId: 'e1', userId: 'u2', kind: 'JOINED', actor: 'MEMBER', leadMinutes: null },
+    });
     expect(prismaMock.message.createMany).toHaveBeenCalled();
     expect(prismaMock.emailOutbox.createMany).toHaveBeenCalled();
+  });
+
+  it('records a join when accepting an invite upgrades a pending request', async () => {
+    const token = loginAs('u2');
+    prismaMock.invite.findUnique.mockResolvedValue(
+      invite({ recipientId: 'u2', type: 'EVENT', eventId: 'e1', event: event({ hostId: 'u1', joinPolicy: 'OPEN' }) })
+    );
+    prismaMock.block.findFirst.mockResolvedValue(null);
+    prismaMock.event.findUnique
+      .mockResolvedValueOnce({ hostId: 'u1', hiddenAt: null, cancelledAt: null, startsAt: new Date(Date.now() + 60_000), joinPolicy: 'OPEN', spotsLeft: 5 })
+      .mockResolvedValueOnce({ hostId: 'u1', joinPolicy: 'OPEN' });
+    prismaMock.eventAttendee.count.mockResolvedValue(0);
+    prismaMock.invite.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'PENDING' });
+    prismaMock.eventAttendee.update.mockResolvedValue({});
+    prismaMock.chatConversation.upsert.mockResolvedValue({ id: 'c1' });
+    prismaMock.message.count.mockResolvedValue(0);
+    prismaMock.notification.create.mockResolvedValue({ id: 'n1', type: 'INVITE_ACCEPTED', data: '{}', createdAt: NOW });
+    prismaMock.event.count.mockResolvedValue(1);
+    prismaMock.user.findUnique.mockResolvedValue(user({ id: 'u1', email: 'u1@example.test', locale: 'en' }));
+
+    const res = await request(app).patch('/api/v1/invites/i1/accept').set(authHeader(token));
+    expect(res.status).toBe(200);
+    expect(prismaMock.eventAttendee.update).toHaveBeenCalled();
+    expect(prismaMock.attendanceRecord.create).toHaveBeenCalledWith({
+      data: { eventId: 'e1', userId: 'u2', kind: 'JOINED', actor: 'MEMBER', leadMinutes: null },
+    });
   });
 
   it('maps full, decided, unavailable and non-event acceptance outcomes', async () => {

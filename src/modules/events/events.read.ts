@@ -5,6 +5,10 @@ import { AuthenticatedRequest } from '../../middlewares/auth';
 import { eventCalendarIcs } from '../../services/ics';
 import { eventIcsCopy } from '../../services/eventVisibility';
 import {
+  attendanceSummariesFor,
+  type AttendanceSummary,
+} from '../../services/attendanceHistory';
+import {
   DEFAULT_EVENT_LIMIT,
   MAX_EVENT_LIMIT,
   SHARED_EVENT_CONTEXT_LIMIT,
@@ -273,6 +277,7 @@ export const readHandlers = {
           approvedRsvpCount: number;
           sharedEventCount: number;
           sharedEvents: Array<{ id: string; title: string; startsAt: string }>;
+          attendance: AttendanceSummary;
         }
       >();
 
@@ -359,6 +364,7 @@ export const readHandlers = {
           if (!mutual) continue;
           addShared(row.userId, event);
         }
+        const attendanceByUser = await attendanceSummariesFor(pendingGuestIds);
 
         for (const attendee of ev.attendees) {
           if (attendee.status !== 'PENDING' || attendee.user.deletedAt) continue;
@@ -378,6 +384,7 @@ export const readHandlers = {
             // fact that the signal was truncated.
             sharedEventCount: shared.length,
             sharedEvents: shared.slice(0, SHARED_EVENT_CONTEXT_LIMIT),
+            attendance: attendanceByUser.get(attendee.userId)!,
           });
         }
       }

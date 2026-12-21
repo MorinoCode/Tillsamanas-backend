@@ -60,4 +60,8 @@ export function resetPrisma(): void {
   queryRaw.mockResolvedValue([{ '?column?': 1 }]);
   executeRaw.mockReset();
   executeRaw.mockResolvedValue(1);
+  // Attendance history is an optional side read on the detail path; tests that
+  // assert it override these with their own rows.
+  prismaMock.attendanceRecord.groupBy.mockResolvedValue([]);
+  prismaMock.attendanceRecord.findMany.mockResolvedValue([]);
 }

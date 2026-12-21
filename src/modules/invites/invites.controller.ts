@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/prisma';
+import { recordAttendance } from '../../services/attendanceHistory';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { getSocketIO } from '../chat/chat.gateway';
 import { httpError } from '../../utils/httpError';
@@ -715,6 +716,14 @@ export const InvitesController = {
                   decidedAt: nextStatus === 'APPROVED' ? new Date() : null,
                 },
               });
+              if (nextStatus === 'APPROVED') {
+                await recordAttendance(tx, {
+                  eventId: invite.event.id,
+                  userId: currentUserId,
+                  kind: 'JOINED',
+                  actor: 'MEMBER',
+                });
+              }
             } else if (existingAttendee.status === 'PENDING') {
               await tx.eventAttendee.update({
                 where: {
@@ -725,6 +734,14 @@ export const InvitesController = {
                   decidedAt: nextStatus === 'APPROVED' ? new Date() : null,
                 },
               });
+              if (nextStatus === 'APPROVED') {
+                await recordAttendance(tx, {
+                  eventId: invite.event.id,
+                  userId: currentUserId,
+                  kind: 'JOINED',
+                  actor: 'MEMBER',
+                });
+              }
             }
           }
 
