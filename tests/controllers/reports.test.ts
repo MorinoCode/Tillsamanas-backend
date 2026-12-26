@@ -161,6 +161,38 @@ describe('reports', () => {
     expect(prismaMock.report.create.mock.calls[0][0].data.evidence.event.endsAt).toBeNull();
   });
 
+  it('rejects a report that races account erasure and rolls back a failed alert queue', async () => {
+    const token = loginAs();
+    prismaMock.report.count.mockResolvedValue(0);
+    prismaMock.user.findUnique.mockResolvedValue(user({ id: 'u2' }));
+    const liveLock = { '?column?': 1, id: 'u1', deletedAt: null, password: 'hash:correct' };
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([liveLock])
+      .mockResolvedValueOnce([{ id: 'u1', deletedAt: NOW }]);
+    const deleted = await request(app)
+      .post('/api/v1/reports')
+      .set(authHeader(token))
+      .send({ targetType: 'PROFILE', targetId: 'u2', reason });
+    expect(deleted.status).toBe(401);
+    expect(prismaMock.report.create).not.toHaveBeenCalled();
+    expect(prismaMock.emailOutbox.createMany).not.toHaveBeenCalled();
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([liveLock]).mockResolvedValueOnce([]);
+    const missing = await request(app)
+      .post('/api/v1/reports')
+      .set(authHeader(token))
+      .send({ targetType: 'PROFILE', targetId: 'u2', reason });
+    expect(missing.status).toBe(401);
+
+    prismaMock.report.create.mockResolvedValue({ id: 'r1', status: 'PENDING', createdAt: NOW });
+    prismaMock.emailOutbox.createMany.mockRejectedValueOnce(new Error('queue down'));
+    const failed = await request(app)
+      .post('/api/v1/reports')
+      .set(authHeader(token))
+      .send({ targetType: 'PROFILE', targetId: 'u2', reason });
+    expect(failed.status).toBe(500);
+  });
+
   it('still returns 201 when the alert queue is down or no recipient is configured', async () => {
     const token = loginAs();
     prismaMock.report.count.mockResolvedValue(0);

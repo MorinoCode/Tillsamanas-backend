@@ -13,6 +13,7 @@ import { recordSecurityEvent } from '../../services/securityAudit';
 import { clearRefreshCookie } from '../../services/refreshCookie';
 import { disconnectSessionSockets, getSocketIO } from '../chat/chat.gateway';
 import { isLanguage, type Language } from '../../services/lang';
+import { lockUserRow } from '../../services/userLocks';
 
 const emailChangeSchema = z.object({
   newEmail: z.string().trim().email('Invalid email address').transform((value) => value.toLowerCase()),
@@ -72,7 +73,10 @@ export const AccountSecurityController = {
 
   async revokeOtherSessions(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
-      const revoked = await revokeOtherSessions(req.user!.id, req.user!.sessionId);
+      const revoked = await prisma.$transaction(async (tx) => {
+        await lockUserRow(tx, req.user!.id);
+        return revokeOtherSessions(req.user!.id, req.user!.sessionId, tx);
+      });
       const io = getSocketIO();
       if (io) {
         await disconnectSessionSockets(io, req.user!.id, {
@@ -107,9 +111,14 @@ export const AccountSecurityController = {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
 
-      const passwordOk = await bcrypt.compare(parsed.currentPassword, user.password ?? '');
+      const passwordHash = user.password ?? '';
+      const passwordOk = await bcrypt.compare(parsed.currentPassword, passwordHash);
       if (!passwordOk) {
-        return res.status(400).json({ success: false, message: 'Current password is incorrect' });
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_CURRENT_PASSWORD',
+          message: 'Current password is incorrect',
+        });
       }
 
       const lang: Language = isLanguage(parsed.lang)
@@ -121,6 +130,7 @@ export const AccountSecurityController = {
         userId: user.id,
         oldEmail: user.email,
         newEmail: parsed.newEmail,
+        verifiedPasswordHash: passwordHash,
         lang,
         locale: user.locale,
         ...auditContext(req),

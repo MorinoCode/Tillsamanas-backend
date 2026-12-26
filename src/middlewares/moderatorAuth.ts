@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../db/prisma';
+import { config } from '../config';
 import { verifyModeratorToken } from '../utils/moderatorJwt';
 import {
   getModeratorClientIp,
@@ -57,6 +58,22 @@ export function moderatorLoginOriginGuard(
   });
 }
 
+/**
+ * Login CSRF guard for the member auth routes that can set a refresh cookie.
+ * A request with no Origin is a native/API client; a browser Origin must be one
+ * of the configured web origins, otherwise a cross-site form POST could bind
+ * the victim's browser to the attacker's account.
+ */
+export function memberAuthOriginGuard(req: Request, res: Response, next: NextFunction) {
+  const origin = req.headers.origin;
+  if (!origin || config.corsOrigin.includes(origin)) return next();
+  return res.status(403).json({
+    success: false,
+    code: 'CSRF_REJECTED',
+    message: 'Request origin is not allowed',
+  });
+}
+
 export async function requireModerator(
   req: ModeratorRequest,
   res: Response,
@@ -105,9 +122,9 @@ export async function requireModerator(
 
     const moderator = await prisma.moderator.findUnique({
       where: { id: payload.moderatorId },
-      select: { id: true, email: true, name: true, isActive: true, mfaEnabled: true },
+      select: { id: true, email: true, name: true, isActive: true },
     });
-    if (!moderator?.isActive || !moderator.mfaEnabled) {
+    if (!moderator?.isActive) {
       return res.status(401).json({ success: false, message: 'Moderator account is disabled' });
     }
     req.moderator = { id: moderator.id, email: moderator.email, name: moderator.name };
@@ -155,9 +172,9 @@ export async function requireModerator(
 }
 
 /**
- * High-risk moderation actions need an explicit password + TOTP/recovery
- * proof. A login creates the session but deliberately does not set
- * reauthenticatedAt, so the first destructive action must step up too.
+ * High-risk moderation actions need an explicit password confirmation. A login
+ * creates the session without setting reauthenticatedAt, so the first
+ * destructive action must step up too.
  */
 export function requireRecentReauth(
   req: ModeratorRequest,
@@ -168,7 +185,7 @@ export function requireRecentReauth(
     return res.status(403).json({
       success: false,
       code: 'REAUTH_REQUIRED',
-      message: 'Confirm your password and authenticator code before this action.',
+      message: 'Confirm your password before this action.',
     });
   }
   return next();

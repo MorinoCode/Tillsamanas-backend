@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import { config } from '../config';
 
@@ -11,15 +12,19 @@ export interface CreatedModeratorSession {
   absoluteExpiresAt: Date;
 }
 
-export async function createModeratorSession(input: {
-  moderatorId: string;
-  ip: string | null;
-  userAgent: string | null;
-}): Promise<CreatedModeratorSession> {
+export async function createModeratorSession(
+  input: {
+    moderatorId: string;
+    ip: string | null;
+    userAgent: string | null;
+  },
+  tx?: Prisma.TransactionClient
+): Promise<CreatedModeratorSession> {
   const now = Date.now();
   const idleExpiresAt = new Date(now + IDLE_MS);
   const absoluteExpiresAt = new Date(now + ABSOLUTE_MS);
-  const session = await prisma.moderatorSession.create({
+  const db = tx ?? prisma;
+  const session = await db.moderatorSession.create({
     data: {
       moderatorId: input.moderatorId,
       ip: input.ip,
@@ -27,8 +32,8 @@ export async function createModeratorSession(input: {
       idleExpiresAt,
       absoluteExpiresAt,
       // Login establishes a session, not permission to destroy data. High-risk
-      // actions must call /auth/reauth even immediately after a fresh MFA
-      // login, so the step-up is explicit and testable.
+      // actions must call /auth/reauth even immediately after login, so the
+      // step-up is explicit and testable.
       reauthenticatedAt: null,
     },
     select: { id: true, idleExpiresAt: true, absoluteExpiresAt: true },
@@ -65,7 +70,7 @@ export async function validateModeratorSession(
       idleExpiresAt: true,
       absoluteExpiresAt: true,
       revokedAt: true,
-      moderator: { select: { isActive: true, mfaEnabled: true } },
+      moderator: { select: { isActive: true } },
     },
   });
   if (
@@ -73,7 +78,6 @@ export async function validateModeratorSession(
     session.moderatorId !== moderatorId ||
     session.revokedAt ||
     !session.moderator.isActive ||
-    !session.moderator.mfaEnabled ||
     session.idleExpiresAt.getTime() <= now.getTime() ||
     session.absoluteExpiresAt.getTime() <= now.getTime()
   ) {
@@ -89,10 +93,13 @@ export async function validateModeratorSession(
   const userAgentDrift = Boolean(
     currentUserAgent && session.userAgent && session.userAgent !== currentUserAgent
   );
-  await prisma.moderatorSession.updateMany({
+  const refreshed = await prisma.moderatorSession.updateMany({
     where: { id: session.id, revokedAt: null },
     data: { lastSeenAt: now, idleExpiresAt: nextIdle },
   });
+  // A revoke that commits between the read and the conditional refresh makes
+  // this update match no row; the request must not proceed on a dead session.
+  if (refreshed.count !== 1) return null;
 
   return {
     id: session.id,

@@ -54,7 +54,10 @@ describe('admin console shell', () => {
     expect(CONSOLE_HTML).toContain('<title>{{title}}</title>');
     expect(CONSOLE_HTML).toContain('<html lang="{{lang}}" dir="{{dir}}">');
     expect(CONSOLE_HTML).toContain('{{readOnlyNote}}');
-    expect(CONSOLE_HTML).toContain('inputmode="text"');
+    expect(CONSOLE_HTML).toContain(
+      '<input id="password" type="password" autocomplete="current-password" required>'
+    );
+    expect(CONSOLE_HTML).not.toContain('mfa-code');
     expect(CONSOLE_HTML).toContain("data-copy='{{copyJson}}'");
     expect(CONSOLE_HTML).toContain('>{{retry}}</button>');
     expect(CONSOLE_HTML).toContain('class="langs"');
@@ -78,7 +81,6 @@ describe('admin console shell', () => {
     expect(() => new Function(CONSOLE_JS)).not.toThrow();
     for (const route of [
       '/auth/login',
-      '/auth/mfa',
       '/auth/sessions',
       '/reports?queue=',
       '/host-reviews',
@@ -95,7 +97,7 @@ describe('admin console shell', () => {
     expect(CONSOLE_JS).toContain("credentials: 'same-origin'");
     expect(CONSOLE_JS).toContain("'x-requested-with': 'fetch'");
     expect(CONSOLE_JS).toContain("response.status === 401");
-    expect(CONSOLE_JS).toContain("el('login-status').textContent = copy('verifying')");
+    expect(CONSOLE_JS).toContain("el('login-status').textContent = copy('loginChecking')");
     expect(CONSOLE_JS).toContain('showStatsUnavailable');
     expect(CONSOLE_JS).toContain("stats.textContent = copy('summaryUnavailable')");
     expect(CONSOLE_JS).toContain("showConnection('offline')");
@@ -116,10 +118,10 @@ describe('admin console shell', () => {
       expect(CONSOLE_HTML).not.toContain(marker);
     }
     expect(CONSOLE_HTML).toContain('id="readonly"');
-    // Sign-in, MFA and sign-out are the only POSTs the shell may send.
-    expect(Array.from(CONSOLE_JS.matchAll(/method: 'POST'/g))).toHaveLength(3);
+    // Sign-in and sign-out are the only POSTs the shell may send.
+    expect(Array.from(CONSOLE_JS.matchAll(/method: 'POST'/g))).toHaveLength(2);
     expect(CONSOLE_JS).toContain("API + '/auth/login'");
-    expect(CONSOLE_JS).toContain("API + '/auth/mfa'");
+    expect(CONSOLE_JS).not.toContain('/auth/mfa');
     expect(CONSOLE_JS).toContain("api('/auth/logout', { method: 'POST' })");
     for (const route of [
       '/resolve',
@@ -480,7 +482,7 @@ describe('moderator security alerts', () => {
   it('keeps different kinds and variants in different throttle buckets', async () => {
     await alertModeratorSecurity({ ...base, kind: 'new_ip', dedupeVariant: '1.2.3.4' });
     await alertModeratorSecurity({ ...base, kind: 'new_ip', dedupeVariant: '5.6.7.8' });
-    await alertModeratorSecurity({ ...base, kind: 'mfa_failed' });
+    await alertModeratorSecurity({ ...base, kind: 'session_drift' });
     expect(outbox.enqueueEmail).toHaveBeenCalledTimes(3);
     // The webhook is throttled per kind+moderator; variants only split the
     // human-facing email dedupe key.
@@ -493,7 +495,7 @@ describe('moderator security alerts', () => {
     outbox.enqueueEmail.mockRejectedValue(new Error('mail down'));
     outbox.alertOps.mockRejectedValue(new Error('webhook down'));
     await expect(
-      alertModeratorSecurity({ ...base, kind: 'recovery_code_used' })
+      alertModeratorSecurity({ ...base, moderatorId: 'm2', kind: 'failed_login' })
     ).resolves.toBeUndefined();
     expect(consoleError).toHaveBeenCalledTimes(2);
     consoleError.mockRestore();

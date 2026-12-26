@@ -26,4 +26,27 @@ export const notificationsPaths = {
         errors: [401],
       }),
     },
+
+    '/notifications/push/vapid-key': {
+      get: operation('Notifications', 'Get VAPID public key for Web Push subscriptions', {
+        auth: 'member',
+        responses: { 200: json('Push enabled status and VAPID public key.') },
+        errors: [401],
+      }),
+    },
+
+    '/notifications/push/subscribe': {
+      post: operation('Notifications', 'Register a Web Push or FCM device subscription', {
+        auth: 'member',
+        body: 'JsonObject',
+        responses: { 201: json('Push subscription saved.') },
+        errors: [400, 401],
+      }),
+      delete: operation('Notifications', 'Remove a Web Push or FCM device subscription', {
+        auth: 'member',
+        body: 'JsonObject',
+        responses: { 200: json('Push subscription removed.') },
+        errors: [400, 401],
+      }),
+    },
 };

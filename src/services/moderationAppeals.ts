@@ -1,6 +1,7 @@
 import { prisma } from '../db/prisma';
 import { config } from '../config';
 import { verifyAppealToken } from './appealTokens';
+import { emailTokenHash } from './emailTokens';
 import { appealAlertEmail, appealOutcomeEmail } from './emailTemplates';
 import { enqueueEmail } from './emailOutbox';
 import { recordModerationAction } from './moderation';
@@ -116,6 +117,13 @@ export async function submitAppeal(input: {
     });
     if (!user || user.deletedAt) return { code: 'invalid' as const };
     if (!activeSuspension(user)) return { code: 'not_suspended' as const };
+    if (
+      !user.email ||
+      claim.emailHash !== emailTokenHash(user.email) ||
+      claim.suspendedAt !== user.suspendedAt!.getTime()
+    ) {
+      return { code: 'invalid' as const };
+    }
 
     const now = Date.now();
     const [lastDay, lastWeek] = await Promise.all([

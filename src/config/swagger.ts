@@ -10,6 +10,7 @@ import { moderationPaths } from './swagger.paths.moderation';
 import { notificationsPaths } from './swagger.paths.notifications';
 import { reportsPaths } from './swagger.paths.reports';
 import { usersPaths } from './swagger.paths.users';
+import { uploadsPaths } from './swagger.paths.uploads';
 import { webhooksPaths } from './swagger.paths.webhooks';
 
 /**
@@ -48,6 +49,7 @@ export const swaggerDocument = {
     { name: 'Reports', description: 'Member safety reports.' },
     { name: 'Appeals', description: 'Public suspension-appeal pages.' },
     { name: 'Moderation', description: 'Internal moderation console and API.' },
+    { name: 'Uploads', description: 'Optimized WebP image uploads.' },
     { name: 'Webhooks', description: 'Provider callbacks.' },
   ],
   components: swaggerComponents,
@@ -63,6 +65,7 @@ export const swaggerDocument = {
       ...notificationsPaths,
       ...reportsPaths,
       ...usersPaths,
+      ...uploadsPaths,
       ...webhooksPaths,
   },
 };

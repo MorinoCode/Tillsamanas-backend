@@ -57,11 +57,13 @@ describe('rate limiter wiring', () => {
     const limiters = [
       mod.authLimiter,
       mod.apiLimiter,
+      mod.readyLimiter,
       mod.messageLimiter,
       mod.inviteLimiter,
       mod.emailLimiter,
       mod.appealLimiter,
       mod.securityLimiter,
+      mod.eventLimiter,
     ];
 
     for (const limiter of limiters) {
@@ -75,7 +77,7 @@ describe('rate limiter wiring', () => {
     const mod = await load(false);
     mod.initRateLimiters();
     mod.initRateLimiters();
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(7);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
     const app = express();
     app.use((req, _res, next) => {
       (req as any).user = { id: 'user-1' };
@@ -83,17 +85,29 @@ describe('rate limiter wiring', () => {
     });
     app.get('/auth', mod.authLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/api', mod.apiLimiter, (_req, res) => res.json({ ok: true }));
+    app.get('/ready', mod.readyLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/message', mod.messageLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/invite', mod.inviteLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/email', mod.emailLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/appeal', mod.appealLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/security', mod.securityLimiter, (_req, res) => res.json({ ok: true }));
+    app.get('/event', mod.eventLimiter, (_req, res) => res.json({ ok: true }));
 
-    for (const path of ['auth', 'api', 'message', 'invite', 'email', 'appeal', 'security']) {
+    for (const path of [
+      'auth',
+      'api',
+      'ready',
+      'message',
+      'invite',
+      'email',
+      'appeal',
+      'security',
+      'event',
+    ]) {
       const res = await request(app).get(`/${path}`);
       expect(res.status).toBe(200);
     }
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(7);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
   });
 
   it('builds Redis-backed stores when a client is connected', async () => {
@@ -102,19 +116,42 @@ describe('rate limiter wiring', () => {
     const mod = await load(false);
 
     expect(() => mod.initRateLimiters()).not.toThrow();
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(7);
-    expect(redis.redisStore).toHaveBeenCalledTimes(7);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
+    expect(redis.redisStore).toHaveBeenCalledTimes(9);
     expect(redis.redisStore.mock.calls.map(([options]) => options.prefix)).toEqual([
       'rl:auth:',
       'rl:api:',
+      'rl:ready:',
       'rl:msg:',
       'rl:invite:',
       'rl:email:',
       'rl:appeal:',
       'rl:security:',
+      'rl:event:',
     ]);
     expect(redis.redisStore.mock.calls[0][0].sendCommand('PING')).toBeUndefined();
     expect(sendCommand).toHaveBeenCalledWith(['PING']);
+  });
+
+  it('bounds the readiness probe while leaving room for healthcheck frequency', async () => {
+    const mod = await load(false);
+    mod.initRateLimiters();
+    const app = express();
+    app.get('/ready', mod.readyLimiter, (_req, res) => res.json({ ok: true }));
+
+    // Six requests per minute is the Docker healthcheck cadence; ten must pass.
+    for (let index = 0; index < 10; index += 1) {
+      await expect(request(app).get('/ready')).resolves.toMatchObject({ status: 200 });
+    }
+    for (let index = 10; index < 120; index += 1) {
+      await expect(request(app).get('/ready')).resolves.toMatchObject({ status: 200 });
+    }
+    const limited = await request(app).get('/ready');
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({
+      success: false,
+      message: 'Too many readiness requests. Please slow down.',
+    });
   });
 
   it('returns the stable invite-limit code on the hourly cap', async () => {
@@ -132,6 +169,27 @@ describe('rate limiter wiring', () => {
       success: false,
       code: 'INVITE_RATE_LIMITED',
       message: 'Too many invitations sent. Please try again later.',
+    });
+  });
+
+  it('caps event creates and edits at 20 per hour per member', async () => {
+    const mod = await load(false);
+    mod.initRateLimiters();
+    const app = express();
+    app.use((req, _res, next) => {
+      (req as any).user = { id: 'host-1' };
+      next();
+    });
+    app.post('/event', mod.eventLimiter, (_req, res) => res.json({ ok: true }));
+
+    for (let index = 0; index < 20; index += 1) {
+      await expect(request(app).post('/event')).resolves.toMatchObject({ status: 200 });
+    }
+    const limited = await request(app).post('/event');
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({
+      success: false,
+      message: 'Too many event changes. Please try again later.',
     });
   });
 

@@ -11,7 +11,6 @@ import { getRedisClient } from '../db/redis';
 import { config } from '../config';
 import { pruneModeratorAuthEvents } from './moderatorAudit';
 import { pruneModeratorSessions } from './moderatorSessions';
-import { pruneModeratorMfaChallenges } from './moderatorMfaChallenges';
 import { runRetention } from './retention';
 import { captureBackgroundError } from './errorTracking';
 import { INSTANCE_ID } from '../utils/instance';
@@ -200,7 +199,6 @@ export function startOpsMonitor(): () => void {
         ['bounces', () => pruneOldBounces()],
         ['moderator-auth', () => pruneModeratorAuthEvents()],
         ['moderator-sessions', () => pruneModeratorSessions()],
-        ['moderator-mfa', () => pruneModeratorMfaChallenges()],
         ['known-devices', () => pruneKnownDevices()],
         ['email-change-requests', () => pruneEmailChangeRequests()],
         ['security-events', () => pruneSecurityEvents()],

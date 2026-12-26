@@ -2,9 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { app } from './support/context';
 import { prismaMock } from './support/prisma';
-import { NOW, MOD_SECRET, appeal, mod, person, report } from './support/fixtures';
-import { asMod, authAs, authAsReauthenticated, startChallenge } from './support/moderator';
-import { generateModeratorChallenge } from '../../src/utils/moderatorJwt';
+import { NOW, appeal, mod, person, report } from './support/fixtures';
+import { asMod, authAs, authAsReauthenticated } from './support/moderator';
 
 const auditSpy = vi.hoisted(() => vi.fn());
 const alertSpy = vi.hoisted(() => vi.fn());
@@ -32,22 +31,19 @@ vi.mock('../../src/services/moderatorAlerts', async (importOriginal) => {
     },
   };
 });
-import { totpCode } from '../../src/services/moderatorMfa';
 import { ModerationController } from '../../src/modules/moderation/moderation.controller';
 import { invokeController as invoke } from './support/invoke';
 
 /**
  * Branch cases for the moderation controller that the live safety suite does
- * not assert: failed-reauth audit reasons, TOTP claim loss, expired and
- * unknown challenge owners, report pagination/evidence, and direct audit
- * probes for requests that bypass the IP-supplying middleware.
+ * not assert: failed-reauth audit reasons, report pagination/evidence, and
+ * direct audit probes for requests that bypass the IP-supplying middleware.
  */
 describe('moderation branch behaviour', () => {
   it('audits a bad password during re-authentication', async () => {
     authAs();
     const res = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
       password: 'wrong',
-      code: '000000',
     });
 
     expect(res.status).toBe(401);
@@ -57,22 +53,7 @@ describe('moderation branch behaviour', () => {
         data: expect.objectContaining({ event: 'REAUTH_FAILED', reason: 'bad_password' }),
       })
     );
-  });
-
-  it('audits a bad second factor when the password is correct', async () => {
-    authAs();
-    prismaMock.moderator.findUnique.mockResolvedValue(mod());
-    const res = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
-      password: 'pass',
-      code: '000000',
-    });
-
-    expect(res.status).toBe(401);
-    expect(prismaMock.moderatorAuthEvent.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ event: 'REAUTH_FAILED', reason: 'bad_code' }),
-      })
-    );
+    expect(alertSpy).toHaveBeenCalledTimes(1);
   });
 
   it('returns the existing read timestamp when another moderator already claimed it', async () => {
@@ -133,57 +114,6 @@ describe('moderation branch behaviour', () => {
         data: expect.objectContaining({ action: 'EVIDENCE_VIEWED', targetId: 'r1' }),
       })
     );
-  });
-
-  it('reuses the current TOTP step on reauth and rejects an older code as replay', async () => {
-    authAs();
-    const code = totpCode(MOD_SECRET);
-    const step = Math.floor(Date.now() / 30000);
-    prismaMock.moderator.findUnique.mockResolvedValue(mod({ lastTotpStep: step }));
-    const reused = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
-      password: 'pass',
-      code,
-    });
-    expect(reused.status).toBe(200);
-    expect(prismaMock.moderator.updateMany).not.toHaveBeenCalled();
-
-    prismaMock.moderator.findUnique.mockResolvedValue(mod({ lastTotpStep: step + 1 }));
-    const replay = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
-      password: 'pass',
-      code,
-    });
-    expect(replay.status).toBe(401);
-    expect(prismaMock.moderatorAuthEvent.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ event: 'REAUTH_FAILED', reason: 'bad_code' }),
-      })
-    );
-  });
-
-  it('accepts a fresh recovery code and rejects one already consumed', async () => {
-    authAs();
-    prismaMock.moderatorSession.update.mockResolvedValue({});
-    prismaMock.moderator.findUnique.mockResolvedValue(mod({ totpSecretEnc: null }));
-    prismaMock.moderator.updateMany.mockResolvedValueOnce({ count: 0 });
-
-    const consumed = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
-      password: 'pass',
-      code: 'AAAA-BBBB',
-    });
-    expect(consumed.status).toBe(401);
-    expect(prismaMock.moderator.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ recoveryCodeHashes: { equals: expect.any(Array) } }),
-      })
-    );
-
-    prismaMock.moderator.updateMany.mockResolvedValueOnce({ count: 1 });
-    const ok = await asMod(request(app).post('/api/v1/moderation/auth/reauth')).send({
-      password: 'pass',
-      code: 'AAAA-BBBB',
-    });
-    expect(ok.status).toBe(200);
-    expect(prismaMock.moderatorSession.update).toHaveBeenCalled();
   });
 
   it('returns a null session when /me runs without a moderator session row', async () => {
@@ -255,84 +185,37 @@ describe('moderation branch behaviour', () => {
     }
   });
 
-  it('falls back after losing the TOTP claim and audits an expired challenge owner', async () => {
-    const challengeToken = await startChallenge();
-    const step = Math.floor(Date.now() / 30000);
-    prismaMock.moderatorMfaChallenge.findUnique.mockResolvedValue({
-      id: 'ch1', moderatorId: 'm1', attempts: 0, usedAt: null,
-      expiresAt: new Date(Date.now() + 60_000),
+  it('writes a null audit IP for login failures', async () => {
+    prismaMock.moderatorAuthEvent.create.mockResolvedValue({ id: 'a1' });
+
+    prismaMock.moderator.findUnique.mockResolvedValueOnce(null);
+    const unknown = await invoke(ModerationController.login, {
+      body: { email: 'none@example.test', password: 'secret' }, headers: {},
     });
-    prismaMock.moderator.findUnique.mockResolvedValueOnce(mod({ lastTotpStep: step - 1 }));
-    prismaMock.moderator.updateMany.mockResolvedValueOnce({ count: 0 });
-    prismaMock.moderatorMfaChallenge.updateMany.mockResolvedValue({ count: 1 });
-    prismaMock.moderatorAuthEvent.create.mockResolvedValue({ id: 'a1' });
+    expect(unknown.status).toHaveBeenCalledWith(401);
 
-    const race = await request(app)
-      .post('/api/v1/moderation/auth/mfa')
-      .send({ challengeToken, code: totpCode(MOD_SECRET) });
-    expect(race.status).toBe(401);
-    expect(race.body.code).toBe('MFA_INVALID');
-    expect(prismaMock.moderator.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { lastTotpStep: step } })
-    );
+    prismaMock.moderator.findUnique.mockResolvedValueOnce(mod({ isActive: false }));
+    const disabled = await invoke(ModerationController.login, {
+      body: { email: 'mod@example.test', password: 'pass' }, headers: {},
+    });
+    expect(disabled.status).toHaveBeenCalledWith(401);
 
-    prismaMock.moderatorMfaChallenge.findUnique.mockResolvedValue(null);
-    prismaMock.moderator.findUnique.mockResolvedValue(mod());
-    const expired = await request(app)
-      .post('/api/v1/moderation/auth/mfa')
-      .send({ challengeToken, code: '000000' });
-    expect(expired.status).toBe(401);
-    expect(expired.body.code).toBe('MFA_CHALLENGE_INVALID');
-    expect(prismaMock.moderatorAuthEvent.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ reason: 'challenge_invalid' }),
-      })
-    );
-  });
-
-  it('writes a null audit IP for login and MFA failures', async () => {
-    authAs();
-    const challengeToken = generateModeratorChallenge('m1', 'ch1');
-    prismaMock.moderatorAuthEvent.create.mockResolvedValue({ id: 'a1' });
-    prismaMock.moderatorMfaChallenge.updateMany.mockResolvedValue({ count: 1 });
-
-    const login = await invoke(ModerationController.login, {
+    prismaMock.moderator.findUnique.mockResolvedValueOnce(mod());
+    const badPassword = await invoke(ModerationController.login, {
       body: { email: 'mod@example.test', password: 'wrong' }, headers: {},
     });
-    expect(login.status).toHaveBeenCalledWith(401);
-
-    prismaMock.moderatorMfaChallenge.findUnique.mockResolvedValueOnce(null);
-    prismaMock.moderator.findUnique.mockResolvedValue(mod());
-    const owner = await invoke(ModerationController.mfa, {
-      body: { challengeToken, code: '000000' }, headers: {},
-    });
-    expect(owner.status).toHaveBeenCalledWith(401);
-
-    prismaMock.moderatorMfaChallenge.findUnique.mockResolvedValueOnce({
-      id: 'ch1', moderatorId: 'm1', attempts: 0, usedAt: null,
-      expiresAt: new Date(Date.now() + 60_000),
-    });
-    prismaMock.moderator.findUnique.mockResolvedValue(mod());
-    const badCode = await invoke(ModerationController.mfa, {
-      body: { challengeToken, code: '000000' }, headers: {},
-    });
-    expect(badCode.status).toHaveBeenCalledWith(401);
+    expect(badPassword.status).toHaveBeenCalledWith(401);
 
     const audits = auditSpy.mock.calls;
-    const auditCount = audits.length;
-    expect(auditCount).toBe(3);
+    expect(audits.length).toBe(3);
     for (const [call] of audits) expect(call.ip).toBeNull();
-
-    prismaMock.moderatorMfaChallenge.findUnique.mockResolvedValueOnce(null);
-    prismaMock.moderator.findUnique.mockResolvedValueOnce(null);
-    const unknownOwner = await invoke(ModerationController.mfa, {
-      body: { challengeToken, code: '000000' }, headers: {},
-    });
-    expect(unknownOwner.status).toHaveBeenCalledWith(401);
-    expect(unknownOwner.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'MFA_CHALLENGE_INVALID' })
-    );
-    expect(auditSpy.mock.calls.length).toBe(auditCount);
+    expect(audits.map(([call]) => call.reason)).toEqual([
+      'unknown_email',
+      'disabled',
+      'bad_password',
+    ]);
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(alertSpy.mock.calls[0][0].ip).toBeNull();
   });
 
   it('writes a null audit IP for both reauth outcomes', async () => {
@@ -343,14 +226,13 @@ describe('moderation branch behaviour', () => {
     prismaMock.moderatorSession.update.mockResolvedValue({});
 
     const failed = await invoke(ModerationController.reauth, {
-      body: { password: 'wrong', code: '000000' },
+      body: { password: 'wrong' },
       moderator, moderatorSession, headers: {},
     });
     expect(failed.status).toHaveBeenCalledWith(401);
 
-    prismaMock.moderator.updateMany.mockResolvedValue({ count: 1 });
     const succeeded = await invoke(ModerationController.reauth, {
-      body: { password: 'pass', code: totpCode(MOD_SECRET) },
+      body: { password: 'pass' },
       moderator, moderatorSession, headers: {},
     });
     expect(succeeded.status).toHaveBeenCalledWith(200);
@@ -373,7 +255,7 @@ describe('moderation branch behaviour', () => {
       moderator, moderatorSession, headers: {},
     })).status).toHaveBeenCalledWith(200);
     expect((await invoke(ModerationController.revokeSession, {
-      moderator, params: { id: 's2' }, headers: {},
+      moderator, moderatorSession, params: { id: 's2' }, headers: {},
     })).status).toHaveBeenCalledWith(200);
     expect((await invoke(ModerationController.revokeOtherSessions, {
       moderator, moderatorSession, headers: {},

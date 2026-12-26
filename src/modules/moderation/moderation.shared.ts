@@ -1,22 +1,14 @@
 import { Response } from 'express';
 import { z } from 'zod';
 import { ReportStatus } from '@prisma/client';
-import { prisma } from '../../db/prisma';
-import { decryptTotpSecret, matchesRecoveryCode, verifyTotp } from '../../services/moderatorMfa';
 
 export const loginSchema = z.object({
   email: z.string().trim().email().transform((value) => value.toLowerCase()),
   password: z.string().min(1).max(200),
 });
 
-export const mfaSchema = z.object({
-  challengeToken: z.string().trim().min(20).max(2000),
-  code: z.string().trim().min(6).max(32),
-});
-
 export const reauthSchema = z.object({
   password: z.string().min(1).max(200),
-  code: z.string().trim().min(6).max(32),
 });
 
 export const reportQuerySchema = z.object({
@@ -92,63 +84,4 @@ export function hardenConsole(res: Response): void {
     'Content-Security-Policy',
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
   );
-}
-
-/**
- * Verify a TOTP or a one-time recovery code and consume the proof in the same
- * conditional write. The returned method is audited, never the code itself.
- */
-export async function verifySecondFactor(
-  moderator: {
-    id: string;
-    totpSecretEnc: string | null;
-    recoveryCodeHashes: string[];
-    lastTotpStep: number | null;
-  },
-  code: string,
-  options: { allowCurrentStep?: boolean } = {}
-): Promise<'totp' | 'recovery' | null> {
-  if (moderator.totpSecretEnc) {
-    try {
-      const secret = decryptTotpSecret(moderator.totpSecretEnc);
-      const result = verifyTotp(secret, code);
-      const isCurrentStep =
-        Boolean(options.allowCurrentStep) && moderator.lastTotpStep === result.step;
-      if (
-        result.valid &&
-        result.step !== null &&
-        (moderator.lastTotpStep === null ||
-          result.step > moderator.lastTotpStep ||
-          isCurrentStep)
-      ) {
-        // A login must always advance the TOTP step. Re-auth may reuse the
-        // current step: otherwise the very code that just signed in is
-        // rejected and the operator has to wait for the next 30-second window.
-        if (isCurrentStep) return 'totp';
-        const claimed = await prisma.moderator.updateMany({
-          where: {
-            id: moderator.id,
-            OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: result.step } }],
-          },
-          data: { lastTotpStep: result.step },
-        });
-        if (claimed.count === 1) return 'totp';
-      }
-    } catch (error) {
-      console.error('[moderation] TOTP verification failed:', (error as Error).message);
-    }
-  }
-
-  const index = matchesRecoveryCode(code, moderator.recoveryCodeHashes);
-  if (index < 0) return null;
-  const nextHashes = [...moderator.recoveryCodeHashes];
-  nextHashes.splice(index, 1);
-  const claimed = await prisma.moderator.updateMany({
-    where: {
-      id: moderator.id,
-      recoveryCodeHashes: { equals: moderator.recoveryCodeHashes },
-    },
-    data: { recoveryCodeHashes: nextHashes },
-  });
-  return claimed.count === 1 ? 'recovery' : null;
 }

@@ -33,8 +33,11 @@ fi
 
 # -f treats every non-2xx as failure, -m bounds an endpoint that hangs, and the
 # single retry covers one transient DNS/connection error without delaying a
-# scheduled job noticeably.
-if ! curl -fsS --max-time 10 --retry 1 --retry-delay 1 "$URL" >/dev/null; then
+# scheduled job noticeably. The URL is a credential, so it goes to curl through
+# --config on stdin instead of the process argument list.
+ESCAPED_URL="$(printf '%s' "$URL" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+if ! printf 'url = "%s"\n' "$ESCAPED_URL" \
+  | curl -fsS --max-time 10 --retry 1 --retry-delay 1 --config - >/dev/null; then
   echo "[heartbeat] ping failed; the dead-man's switch will report this job as missing" >&2
   exit 1
 fi

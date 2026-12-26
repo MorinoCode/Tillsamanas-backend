@@ -32,6 +32,12 @@ const SUSPENDED_USER = {
   suspensionReason: 'Harassment',
 };
 
+const appealToken = () =>
+  createAppealToken(SUSPENDED_USER.id, {
+    email: SUSPENDED_USER.email,
+    suspendedAt: SUSPENDED_USER.suspendedAt,
+  });
+
 function appeal(overrides: Record<string, unknown> = {}) {
   return {
     id: 'appeal-1',
@@ -76,7 +82,7 @@ describe('submitAppeal', () => {
   });
 
   it('rejects a deleted member and a member without an active suspension', async () => {
-    const token = createAppealToken('user-1');
+    const token = appealToken();
     serviceDb.user.findUnique.mockResolvedValue(null);
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: false,
@@ -93,8 +99,36 @@ describe('submitAppeal', () => {
     });
   });
 
+  it('rejects a link bound to a previous address or suspension episode', async () => {
+    const staleEmail = createAppealToken('user-1', {
+      email: 'old@example.test',
+      suspendedAt: SUSPENDED_USER.suspendedAt,
+    });
+    await expect(submitAppeal({ token: staleEmail, message: 'please' })).resolves.toEqual({
+      ok: false,
+      code: 'invalid',
+    });
+
+    serviceDb.user.findUnique.mockResolvedValue({ ...SUSPENDED_USER, email: null });
+    await expect(submitAppeal({ token: appealToken(), message: 'please' })).resolves.toEqual({
+      ok: false,
+      code: 'invalid',
+    });
+
+    serviceDb.user.findUnique.mockResolvedValue(SUSPENDED_USER);
+    const staleEpisode = createAppealToken('user-1', {
+      email: SUSPENDED_USER.email,
+      suspendedAt: new Date(SUSPENDED_USER.suspendedAt.getTime() - 60_000),
+    });
+    await expect(submitAppeal({ token: staleEpisode, message: 'please' })).resolves.toEqual({
+      ok: false,
+      code: 'invalid',
+    });
+    expect(serviceDb.moderationAppeal.create).not.toHaveBeenCalled();
+  });
+
   it('enforces the daily and weekly limits inside the transaction', async () => {
-    const token = createAppealToken('user-1');
+    const token = appealToken();
     serviceDb.moderationAppeal.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
 
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
@@ -108,7 +142,7 @@ describe('submitAppeal', () => {
   });
 
   it('stores the appeal even when the safety alert cannot be queued', async () => {
-    const token = createAppealToken('user-1');
+    const token = appealToken();
     boundary.enqueueEmail.mockRejectedValue(new Error('queue down'));
 
     await expect(submitAppeal({ token, message: 'please reconsider' })).resolves.toEqual({
@@ -142,7 +176,7 @@ describe('submitAppeal', () => {
 
   it('stores the appeal without queueing an alert when report email is unset', async () => {
     config.reportEmail = '';
-    const token = createAppealToken('user-1');
+    const token = appealToken();
 
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: true,
@@ -168,7 +202,7 @@ describe('submitAppeal', () => {
       ...SUSPENDED_USER,
       suspensionReason: null,
     });
-    const token = createAppealToken('user-1');
+    const token = appealToken();
 
     await expect(submitAppeal({ token, message: 'please' })).resolves.toEqual({
       ok: true,

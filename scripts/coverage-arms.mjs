@@ -309,6 +309,31 @@ const PASS_NOTES = {
 - New service tests, controller assertions and modal tests cover both sides of
   every new branch; the measured totals stay at 100% and the test count rises by
   five.`,
+  'MFA removal reconciliation pass': `### What changed in this pass
+
+- The worktree removed member MFA/passkey and moderator MFA services, routes,
+  controllers, Swagger entries and setup; this pass finished aligning the tests,
+  inventory, authorization matrix, OpenAPI snapshot and docs with that
+  password-only state. The delta above spans every uncommitted change since the
+  attendance-history baseline, not only this reconciliation.
+- The Android WebAuthn origin infrastructure is kept: src/services/webauthnOrigins.ts
+  derives android:apk-key-hash:<unpadded base64url SHA-256> origins from the
+  comma-separated colon-hex fingerprints in ANDROID_CERT_SHA256, and
+  config.webauthn.expectedOrigins lists the web origin plus those Android
+  origins (a malformed entry refuses boot). Explicit WEBAUTHN_RP_ID and
+  WEBAUTHN_ORIGIN values are now validated at boot as a bare hostname and an
+  exact http(s) origin, and .env.example leaves them empty so PUBLIC_WEB_URL
+  defaults apply. No passkey verification route is mounted, so Android passkeys
+  cannot complete a ceremony until those routes return and use expectedOrigins.
+- Moderation login/reauth tests now cover password-only login, browser-console
+  cookie responses, new-IP audit/alert, credential rotation and reauth; the
+  member-security tests assert the remaining session, erasure, email-change and
+  auth race behaviour. New tests cover the refresh no-session branch, revoking
+  the current moderator session (cookie clear), re-rendering an appeal message
+  error with full suspension context and re-approving a rejected host-invite
+  attendee. An unreachable refresh branch was removed from the controller.
+  No ignore directive, threshold or file exclusion changed; the measured totals
+  stay at 100%.`,
 };
 
 const HINT = /(?:istanbul|[cv]8|node:coverage)\s+ignore\s+(if|else|next|file|start|stop)\b/;

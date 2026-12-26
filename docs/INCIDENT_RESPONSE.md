@@ -39,7 +39,7 @@ Severity:
 | --- | --- | --- |
 | SEV1 | Active harm or broad data exposure | Imminent-risk safety report, moderator account actively abusing tools, backup key plus archives exposed |
 | SEV2 | Confirmed compromise, containment possible | One member account taken over, one application secret leaked, no confirmed abuse |
-| SEV3 | Suspected or limited | Failed MFA burst, single suspicious session, lost laptop with no key material |
+| SEV3 | Suspected or limited | Failed sign-in burst, single suspicious session, lost laptop with no key material |
 
 Two responders must approve any destructive action: revoking all member
 sessions, rotating a secret that invalidates live links, deleting data, or
@@ -117,7 +117,7 @@ justifies prioritising it.
 
 ## Scenario 2 — Moderator compromise
 
-**Detection.** `ModeratorAuthEvent` shows failed MFA bursts, a new IP or user
+**Detection.** `ModeratorAuthEvent` shows failed sign-in bursts, a new IP or user
 agent, or a reauthentication failure; `ModerationAction` shows hides, restores,
 suspensions or appeal decisions nobody claims; the console is reached from an
 address outside `MODERATION_IP_ALLOWLIST`; a moderator session is active from
@@ -140,11 +140,7 @@ two locations.
 3. Rotate `MODERATOR_JWT_SECRET` (invalidates every moderator token) and
    restart all API replicas. Existing `ModeratorSession` rows are already
    revoked, so both layers fail closed.
-4. Rotate `MODERATOR_MFA_KEY`. It decrypts `Moderator.totpSecretEnc`; after the
-   rotation every existing TOTP secret is unreadable, so each moderator must
-   re-enroll MFA before the console is usable again. Do this only after the
-   compromised moderator is disabled, and verify the enrollment CLI path.
-5. Narrow `MODERATION_IP_ALLOWLIST` to the current operator network and confirm
+4. Narrow `MODERATION_IP_ALLOWLIST` to the current operator network and confirm
    `MODERATION_TRUSTED_PROXY_IPS` names only the actual reverse proxy, never a
    whole bridge subnet. Restart the API after changing the environment.
 
@@ -152,7 +148,7 @@ two locations.
 window. Restore content hidden without justification and unsuspend members who
 were suspended by the compromised account. Evidence views are audited
 (`metadata.hasEvidence`); identify which reports were opened and treat their
-contents as accessed. Reset the moderator password, re-enroll MFA, and require a
+contents as accessed. Reset the moderator password and require a
 second moderator to review any remaining destructive action.
 
 **Recover.** Re-enable only the verified moderator, confirm console access from
@@ -167,7 +163,7 @@ evidence was viewed.
 told (for example, if their report evidence was read or their account was
 suspended). The DPO joins if personal data was accessed.
 
-**Postmortem.** How was the moderator credential/phishing/MFA bypass obtained?
+**Postmortem.** How was the moderator credential or session obtained?
 Were allowlist or reauthentication controls bypassed? Add the missing control
 before restoring normal operations.
 
@@ -182,7 +178,6 @@ version, never the value.
 | --- | --- | --- | --- |
 | `JWT_SECRET` | Member access-token signatures (15 min) | Rotate; restart API; revoke all sessions if the database may also be exposed | Signed-in members are logged out; refresh sessions remain valid unless revoked |
 | `MODERATOR_JWT_SECRET` | Moderator access tokens (30 min) | Rotate; restart; revoke moderator sessions | Moderators sign in again |
-| `MODERATOR_MFA_KEY` | TOTP secrets encrypted at rest | Rotate; revoke moderator sessions; force MFA re-enrollment | Every moderator must re-enroll before console use |
 | `APPEAL_SECRET` | Signed suspension-appeal links | Rotate; restart | Every appeal link already in an inbox stops working; reissue only on request |
 | `EMAIL_PREFERENCES_SECRET` | Signed unsubscribe/preferences links | Rotate; restart | Old unsubscribe links stop working; honor requests received by other channels |
 | `MAIL_API_KEY` / `MAIL_WEBHOOK_SECRET` | Provider send and bounce/complaint webhook | Rotate at the provider and in the secret store; restart | Reset/verification mail may pause briefly; watch `EmailOutbox` FAILED |
@@ -191,12 +186,12 @@ version, never the value.
 `JWT_SECRET` alone cannot impersonate a member without a matching unrevoked
 `Session` row: `requireAuth` verifies the JWT **and** loads the session, and
 checks revocation, expiry and suspension. Rotate it anyway, then revoke all
-sessions if the attacker could also read the database. `MODERATION_MFA_KEY`
-compromise is worse than a token leak because it exposes TOTP seeds from a
-database dump; treat it as a moderator compromise (Scenario 2).
+sessions if the attacker could also read the database. If moderator
+credentials may also be exposed, treat it as a moderator compromise
+(Scenario 2) and rotate the moderator passwords.
 
 **Verification after rotation.** An old access token returns 401; a new login
-works; a new moderator login requires MFA; a fresh backup and restore drill pass
+works; a new moderator login with the rotated password works; a fresh backup and restore drill pass
 (see the rotation section below). Do not close the incident until the old
 credential has been proven dead in a request, not just removed from the store.
 
@@ -212,7 +207,7 @@ decision either way.
 
 A backup key plus any archive gives full read access to the database and
 uploads: member identities, password hashes, messages, reports and evidence
-snapshots. The key does not include `JWT_SECRET` or `MODERATOR_MFA_KEY`, but if
+snapshots. The key does not include `JWT_SECRET`, but if
 the secret store itself was compromised, assume those are exposed too and run
 Scenario 3 as well.
 
@@ -239,7 +234,7 @@ Scenario 3 as well.
 5. **Assume the worst for credentials in the archives.** Password hashes are
    bcrypt, but offline cracking is possible. Force password resets for
    moderators and the safety team, revoke all member sessions if the archive
-   contained active session rows, and re-enroll moderator MFA if the secret
+   contained active session rows, and rotate moderator passwords if the secret
    store was also exposed.
 6. **Keep the old key as previous only for the recovery window.** The rotation
    window is **35 days**: longer than the longest backup retention plus the
@@ -352,8 +347,7 @@ the on-call rota, the key location and the out-of-band bridge are real.
 | Change | Steps | Verify |
 | --- | --- | --- |
 | Member JWT | Update `JWT_SECRET`, restart all API replicas | Old token 401, new login works, `Session` count unchanged unless revoked |
-| Moderator JWT | Update `MODERATOR_JWT_SECRET`, restart | Old moderator token 401, console login + MFA works |
-| Moderator MFA key | Update `MODERATOR_MFA_KEY`, revoke sessions, re-enroll TOTP | Each moderator completes MFA enrollment; old TOTP secret no longer decrypts |
+| Moderator JWT | Update `MODERATOR_JWT_SECRET`, restart | Old moderator token 401, console login works |
 | Appeal links | Update `APPEAL_SECRET`, restart | New appeal link works; an old link fails closed |
 | Email preference links | Update `EMAIL_PREFERENCES_SECRET`, restart | New unsubscribe link works; old link fails |
 | Backup key | New key current, old key previous for 35 days, new backup + drill, then delete previous | `backup_resolve_key` resolves old only while previous exists; new backups verify with current |

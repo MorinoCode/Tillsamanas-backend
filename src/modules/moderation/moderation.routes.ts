@@ -14,9 +14,6 @@ const router = Router();
 // from member auth and is not linked from the public web app.
 router.use(moderatorNetworkGuard);
 router.post('/auth/login', moderatorLoginOriginGuard as any, authLimiter, ModerationController.login as any);
-// The password check only earns this short-lived challenge. It cannot create a
-// session or return a moderator token.
-router.post('/auth/mfa', moderatorLoginOriginGuard as any, authLimiter, ModerationController.mfa as any);
 
 // The console shell is static and carries no data. It is still behind the
 // network allowlist, but it must not require a moderator token: the shell is
@@ -51,6 +48,7 @@ router.post('/users/:id/suspend', requireRecentReauth as any, ModerationControll
 router.post('/users/:id/unsuspend', requireRecentReauth as any, ModerationController.unsuspendUser as any);
 router.get('/actions', ModerationController.actions as any);
 router.get('/stats', ModerationController.stats as any);
+router.get('/analytics', ModerationController.analytics as any);
 router.get('/appeals', ModerationController.listAppeals as any);
 router.get('/appeals/:id', ModerationController.getAppeal as any);
 router.post('/appeals/:id/:decision(accept|reject)', requireRecentReauth as any, ModerationController.decideAppeal as any);

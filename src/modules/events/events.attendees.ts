@@ -73,6 +73,37 @@ async function decideAttendee(
       if (!fresh || fresh.hostId !== hostId) return 'missing' as const;
       if (fresh.hiddenAt) return 'hidden' as const;
       if (fresh.cancelledAt) return 'cancelled' as const;
+      if (approve) {
+        // The host<->guest block must reject the approval even when the host's
+        // own attendee row is gone.
+        const hostBlocked = await tx.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: fresh.hostId, blockedId: userId },
+              { blockerId: userId, blockedId: fresh.hostId },
+            ],
+          },
+          select: { id: true },
+        });
+        if (hostBlocked) return 'blocked' as const;
+        // A host approval must not seat a blocked pair together; the same
+        // rule guards direct RSVP joins.
+        const blockedAttendee = await tx.eventAttendee.findFirst({
+          where: {
+            eventId: id,
+            userId: { not: userId },
+            status: 'APPROVED',
+            user: {
+              OR: [
+                { blocksMade: { some: { blockedId: userId } } },
+                { blocksReceived: { some: { blockerId: userId } } },
+              ],
+            },
+          },
+          select: { id: true },
+        });
+        if (blockedAttendee) return 'blocked' as const;
+      }
       if (approve && fresh.spotsLeft != null) {
         const approved = await tx.eventAttendee.count({
           where: { eventId: id, status: 'APPROVED' },
@@ -129,6 +160,13 @@ async function decideAttendee(
     if (result === 'decided') {
       return res.status(409).json({ success: false, message: 'This request has already been decided' });
     }
+    if (result === 'blocked') {
+      return res.status(403).json({
+        success: false,
+        code: 'EVENT_BLOCKED_ATTENDEE',
+        message: 'This event is not available because someone attending is blocked',
+      });
+    }
     if (result === 'missing') {
       return res.status(403).json({ success: false, message: 'Only the host can decide attendance' });
     }
@@ -149,7 +187,7 @@ async function decideAttendee(
   }
 }
 
-/** Host decisions on pending attendance requests. */
+/** Host decisions and check-ins on attendance records. */
 export const attendeeHandlers = {
   async approveAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     return decideAttendee(req, res, next, true);
@@ -157,5 +195,55 @@ export const attendeeHandlers = {
 
   async declineAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     return decideAttendee(req, res, next, false);
+  },
+
+  /** POST /api/v1/events/:id/attendees/:userId/checkin */
+  async checkInAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const hostId = req.user!.id;
+      const { id, userId } = req.params;
+      const event = await prisma.event.findUnique({
+        where: { id },
+        select: { id: true, hostId: true, hiddenAt: true, cancelledAt: true },
+      });
+      if (!event || event.hiddenAt) {
+        return res.status(404).json({ success: false, message: 'Event not found' });
+      }
+      if (event.hostId !== hostId) {
+        return res.status(403).json({ success: false, message: 'Only the host can check in guests' });
+      }
+      if (event.cancelledAt) {
+        return res.status(409).json({ success: false, message: 'This event was cancelled' });
+      }
+
+      const attendee = await prisma.eventAttendee.findUnique({
+        where: { eventId_userId: { eventId: id, userId } },
+        select: { status: true, checkedInAt: true },
+      });
+      if (!attendee || attendee.status !== 'APPROVED') {
+        return res.status(404).json({ success: false, message: 'Approved attendee not found' });
+      }
+
+      const explicit = typeof req.body?.checkedIn === 'boolean' ? req.body.checkedIn : null;
+      const nextCheckedIn = explicit !== null ? explicit : !attendee.checkedInAt;
+      const checkedInAt = nextCheckedIn ? new Date() : null;
+
+      await prisma.eventAttendee.update({
+        where: { eventId_userId: { eventId: id, userId } },
+        data: { checkedInAt, checkedInBy: nextCheckedIn ? hostId : null },
+      });
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          eventId: id,
+          userId,
+          checkedIn: nextCheckedIn,
+          checkedInAt: checkedInAt ? checkedInAt.toISOString() : null,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
   },
 };

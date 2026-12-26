@@ -30,21 +30,34 @@ const IMMEDIATE_BATCH = 20;
  */
 let outboxKick: Promise<void> = Promise.resolve();
 
-export async function enqueueEmail(input: {
-  to: string;
-  subject: string;
-  text: string;
-  kind: string;
-  dedupeKey: string;
-  userId?: string;
-  /** Language of the body, so the footer matches it. */
-  locale?: string | null;
-  nextAttemptAt?: Date;
-}): Promise<boolean> {
+type EmailOutboxClient = Pick<typeof prisma, 'emailOutbox'>;
+
+export async function enqueueEmail(
+  input: {
+    to: string;
+    subject: string;
+    text: string;
+    kind: string;
+    dedupeKey: string;
+    userId?: string;
+    /** Language of the body, so the footer matches it. */
+    locale?: string | null;
+    nextAttemptAt?: Date;
+  },
+  options: {
+    /**
+     * Database client for the insert. Pass the transaction client to make the
+     * row roll back with the rest of the work; the immediate drain is then
+     * left to the caller via `kickEmailOutbox()` after the transaction commits.
+     */
+    client?: EmailOutboxClient;
+  } = {}
+): Promise<boolean> {
   // The unique dedupeKey is the idempotency guarantee. `skipDuplicates` makes
   // a scheduler retry a quiet no-op instead of a caught P2002 that Prisma logs
   // as an error on every normal re-check.
-  const inserted = await prisma.emailOutbox.createMany({
+  const client = options.client ?? prisma;
+  const inserted = await client.emailOutbox.createMany({
     data: [
       {
         to: input.to,
@@ -62,8 +75,9 @@ export async function enqueueEmail(input: {
   if (inserted.count === 0) return false;
 
   // Make security and test mail visible immediately; the timed worker remains
-  // the safety net for failures, leases and rows another replica claimed.
-  kickEmailOutbox();
+  // the safety net for failures, leases and rows another replica claimed. A
+  // transaction client is skipped because its row is invisible until commit.
+  if (!options.client) kickEmailOutbox();
   return true;
 }
 
@@ -80,7 +94,12 @@ async function drainEmailOutbox(): Promise<void> {
   }
 }
 
-function kickEmailOutbox(): void {
+/**
+ * Starts one serialized immediate drain. Call it after a transaction that
+ * queued mail through a transaction client commits, because rows are invisible
+ * until then.
+ */
+export function kickEmailOutbox(): void {
   outboxKick = outboxKick
     .then(drainEmailOutbox)
     .catch((err) => {
@@ -98,7 +117,7 @@ function backoffMs(attempts: number): number {
  * the RFC 8058 headers and the opt-out cleanup, so a new kind cannot ship with
  * one of them and miss the others.
  */
-const MEMBER_MAIL_KINDS = [
+export const MEMBER_MAIL_KINDS = [
   'event_reminder',
   'event_updated',
   'event_cancelled',
@@ -124,12 +143,13 @@ function memberSend(row: {
   kind: string;
   locale: string | null;
   text: string;
+  to: string;
 }): { text: string; headers?: Record<string, string> } {
   if (!row.userId || !memberKind(row.kind)) return { text: row.text };
   const lang = isLanguage(row.locale) ? row.locale : 'en';
-  const unsubscribeHref = unsubscribeUrl(row.userId);
+  const unsubscribeHref = unsubscribeUrl(row.userId, row.to);
   return {
-    text: `${row.text}\n\n${memberMailFooter(lang, preferencesUrl(row.userId), unsubscribeHref)}`,
+    text: `${row.text}\n\n${memberMailFooter(lang, preferencesUrl(row.userId, row.to), unsubscribeHref)}`,
     headers: {
       // RFC 8058: the https URI and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
       // must both be present. A mail client POSTs `List-Unsubscribe=One-Click`
@@ -250,6 +270,7 @@ export async function createDueEventReminders(now = new Date()): Promise<number>
       id: true,
       title: true,
       startsAt: true,
+      hostId: true,
       venue: true,
       privateVenue: true,
       privateVenueHistory: true,
@@ -272,10 +293,32 @@ export async function createDueEventReminders(now = new Date()): Promise<number>
     },
   });
 
+  // A block between the host and an attendee stops reminder mail too: the
+  // reminder carries the host's exact (possibly private) venue.
+  const hostIds = [...new Set(events.map((event) => event.hostId))];
+  const blocks =
+    hostIds.length === 0
+      ? []
+      : await prisma.block.findMany({
+          where: {
+            OR: [{ blockerId: { in: hostIds } }, { blockedId: { in: hostIds } }],
+          },
+          select: { blockerId: true, blockedId: true },
+        });
+  const blockedPairs = new Set(
+    blocks.map((block) => `${block.blockerId}:${block.blockedId}`)
+  );
+
   let queued = 0;
   for (const event of events) {
     for (const { user } of event.attendees) {
       if (user.deletedAt || !user.email || !user.emailNotifications || !user.eventReminders) {
+        continue;
+      }
+      if (
+        blockedPairs.has(`${event.hostId}:${user.id}`) ||
+        blockedPairs.has(`${user.id}:${event.hostId}`)
+      ) {
         continue;
       }
       const lang = isLanguage(user.locale) ? user.locale : 'fa';
@@ -334,6 +377,31 @@ export async function clearPendingMemberMail(
       ...(remindersOnly
         ? { kind: 'event_reminder' }
         : { kind: { in: [...MEMBER_MAIL_KINDS] } }),
+    },
+  });
+  return result.count;
+}
+
+/**
+ * Removes unsent event mail (reminder, update, cancellation) for a blocked
+ * member. Matches the owner id as well as the address, case-insensitively, so
+ * legacy mixed-case rows and rows without an address are covered too.
+ */
+export async function clearPendingEventMail(
+  userId: string,
+  email: string | null,
+  client: EmailOutboxClient = prisma
+): Promise<number> {
+  const result = await client.emailOutbox.deleteMany({
+    where: {
+      status: { in: ['PENDING', 'SENDING'] },
+      kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+      OR: [
+        { userId },
+        ...(email
+          ? [{ to: { equals: email, mode: 'insensitive' as const } }]
+          : []),
+      ],
     },
   });
   return result.count;

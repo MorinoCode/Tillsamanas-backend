@@ -1,0 +1,52 @@
+name: Dependency security
+
+# Fails on any dependency change that breaks package/lockfile sync or adds a
+# known vulnerability, and re-scans on a schedule so newly published advisories
+# are caught even when the lockfile did not change.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '43 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-security:
+    name: Dependency audit and OSV scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Verify lockfile and install dependencies without scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fail on any npm audit vulnerability
+        run: npm audit --audit-level=low
+      - name: Fail on any OSV vulnerability
+        uses: google/osv-scanner-action/osv-scanner-action@b7e784d42d6abb3382061ad6219ec31318d506ec # v2.8.1
+        with:
+          scan-args: |-
+            --lockfile=package-lock.json
+            --format=table
+      - name: Review dependency changes with GitHub Advisory Database
+        if: github.event_name == 'pull_request' && github.event.repository.private == false
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown

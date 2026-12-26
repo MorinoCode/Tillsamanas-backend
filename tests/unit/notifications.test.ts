@@ -6,6 +6,7 @@ const prismaMocks = vi.hoisted(() => ({
   emailDeleteMany: vi.fn(),
   txFindEvent: vi.fn(),
   txFindAttendees: vi.fn(),
+  txFindRecentNotifications: vi.fn(),
   txCreateNotification: vi.fn(),
 }));
 const socket = vi.hoisted(() => ({ getSocketIO: vi.fn() }));
@@ -63,11 +64,15 @@ describe('notifyEventAttendees', () => {
         $queryRaw: vi.fn().mockResolvedValue([{ locked: '1' }]),
         event: { findUnique: prismaMocks.txFindEvent },
         eventAttendee: { findMany: prismaMocks.txFindAttendees },
-        notification: { create: prismaMocks.txCreateNotification },
+        notification: {
+          findMany: prismaMocks.txFindRecentNotifications,
+          create: prismaMocks.txCreateNotification,
+        },
       })
     );
     prismaMocks.txFindEvent.mockResolvedValue({ hiddenAt: null });
     prismaMocks.txFindAttendees.mockResolvedValue([{ user: attendee }]);
+    prismaMocks.txFindRecentNotifications.mockResolvedValue([]);
     prismaMocks.txCreateNotification.mockResolvedValue({
       id: 'notice-1',
       type: 'EVENT_CANCELLED',
@@ -99,6 +104,19 @@ describe('notifyEventAttendees', () => {
       userId: 'u2',
       type: 'EVENT_CANCELLED',
     });
+    expect(prismaMocks.txFindAttendees).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          eventId: 'event-1',
+          userId: { not: 'host-1' },
+          status: 'APPROVED',
+          user: {
+            blocksMade: { none: { blockedId: 'host-1' } },
+            blocksReceived: { none: { blockerId: 'host-1' } },
+          },
+        },
+      })
+    );
     expect(emit).toHaveBeenCalledWith('event_notification', {
       id: 'notice-1',
       type: 'EVENT_CANCELLED',
@@ -154,6 +172,29 @@ describe('notifyEventAttendees', () => {
     expect(outbox.enqueueEmail).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'event_updated', dedupeKey: expect.stringContaining('event_updated') })
     );
+  });
+
+  it('suppresses repeated update notices for an attendee inside the cooldown window', async () => {
+    prismaMocks.txFindRecentNotifications.mockResolvedValue([{ userId: 'u2' }]);
+    await notifyEventAttendees(
+      event,
+      'EVENT_UPDATED',
+      [{ label: 'title', from: 'Old', to: 'New' }] as never
+    );
+
+    expect(prismaMocks.txFindRecentNotifications).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          type: 'EVENT_UPDATED',
+          data: { contains: '"eventId":"event-1"' },
+          createdAt: { gte: expect.any(Date) },
+        }),
+        select: { userId: true },
+      })
+    );
+    expect(prismaMocks.txCreateNotification).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(outbox.enqueueEmail).not.toHaveBeenCalled();
   });
 
   it('skips deleted users and members who opted out of email', async () => {

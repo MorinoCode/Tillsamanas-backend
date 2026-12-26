@@ -19,6 +19,7 @@ deleted here. Commands, dry-run rules and the operator procedure are in
 | Email complaints | `EmailComplaint` | 30 days | `createdAt < cutoff` | `pruneOldComplaints()` in `opsMonitor` |
 | Email bounces | `EmailBounce` | 30 days | `createdAt < cutoff` | `pruneOldBounces()` in `opsMonitor` |
 | Moderator auth events | `ModeratorAuthEvent` | 180 days | explicit `expiresAt`, fallback `createdAt` | `pruneModeratorAuthEvents()` |
+| Legacy MFA rows | `MemberMfaChallenge`, `ModeratorMfaChallenge` | no new rows after MFA removal (2026-12-26) | not written or pruned by the app; account erasure removes the member rows | manual/operator cleanup |
 | Known devices | `KnownDevice` | 365 days | `lastSeenAt < now - KNOWN_DEVICE_TTL_MS` | `pruneKnownDevices()` in `devices.ts` |
 | Security events | `SecurityEvent` | 365 days | `createdAt < now - SECURITY_EVENT_RETENTION_MS` | `pruneSecurityEvents()` in `securityAudit.ts` |
 | Email change requests | `EmailChangeRequest` | 1 hour, then 24-hour grace | `expiresAt < now - EMAIL_CHANGE_GRACE_MS` | `pruneEmailChangeRequests()` in `emailChange.ts` |

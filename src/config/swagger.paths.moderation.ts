@@ -58,10 +58,10 @@ export const moderationPaths = {
     },
 
     '/moderation/auth/login': {
-      post: operation('Moderation', 'Verify a moderator password and issue an MFA challenge', {
-        description: `${moderationNetworkNote} A password alone never creates a session or returns a moderator token.`,
+      post: operation('Moderation', 'Sign in as a moderator with email and password', {
+        description: `${moderationNetworkNote} Issues a moderator session token and HttpOnly session cookie.`,
         body: 'ModeratorLoginRequest',
-        responses: { 200: json('mfaRequired, challengeToken and expiresInSeconds.') },
+        responses: { 200: json('Moderator session token, moderator identity and session expiry.') },
         errors: [400, 401, 403, 429],
       }),
     },
@@ -72,15 +72,6 @@ export const moderationPaths = {
         description: moderationNetworkNote,
         responses: { 200: json('Signed out; the session row is revoked immediately.') },
         errors: [401, 403],
-      }),
-    },
-
-    '/moderation/auth/mfa': {
-      post: operation('Moderation', 'Complete moderator sign-in with TOTP or a recovery code', {
-        description: `${moderationNetworkNote} The challenge row is single-use and attempt-limited; it is consumed before the session is created.`,
-        body: 'ModeratorMfaRequest',
-        responses: { 200: json('Moderator session token, moderator identity and session expiry.') },
-        errors: [400, 401, 403, 429],
       }),
     },
 
@@ -269,7 +260,7 @@ export const moderationPaths = {
     '/moderation/reports/{id}/read': {
       post: operation('Moderation', 'Mark a report as read', {
         auth: 'moderator',
-        description: `${moderationNetworkNote} This is the only transition that sets readAt and leaves the unread queue.`,
+        description: `${moderationNetworkNote} Marks a pending report read (REPORT_READ) and leaves the unread queue; resolve and dismiss also set readAt when unset, with their own audit actions.`,
         params: [idParam],
         responses: { 200: json('Report marked read.') },
         errors: [401, 403, 404],
@@ -293,6 +284,17 @@ export const moderationPaths = {
         auth: 'moderator',
         description: moderationNetworkNote,
         responses: { 200: json('Pending/unread/overdue/urgent counts, host reviews, appeals and SLA configuration.') },
+        errors: [401, 403],
+      }),
+    },
+
+    '/moderation/analytics': {
+      get: operation('Moderation', 'Read community health and growth analytics', {
+        auth: 'moderator',
+        description: moderationNetworkNote,
+        responses: {
+          200: json('Weekly signups, active Swedish cities, event fill/cancellation rates and report response time.'),
+        },
         errors: [401, 403],
       }),
     },

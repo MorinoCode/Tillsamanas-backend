@@ -28,14 +28,6 @@ enum AuthTokenType {
   EMAIL_VERIFY
 }
 
-// A login challenge is created only after the password is correct. An
-// enrollment challenge lets an authenticated member attach a passkey. Both are
-// server-side, single-use and attempt-limited.
-enum MfaChallengePurpose {
-  LOGIN
-  ENROLL_PASSKEY
-}
-
 enum ReportTargetType {
   PROFILE
   MESSAGE
@@ -56,6 +48,8 @@ enum NotificationType {
   EVENT_RSVP_REQUESTED
   EVENT_RSVP_APPROVED
   EVENT_RSVP_REJECTED
+  EVENT_WAITLIST_PROMOTED
+  HOST_NEW_EVENT
   // Reporter and host-review outcomes. The payload carries ids only; the
   // moderator's note and any action on the reported member are never exposed.
   REPORT_RESOLVED
@@ -74,6 +68,7 @@ enum AttendeeStatus {
   PENDING
   APPROVED
   REJECTED
+  WAITLISTED
 }
 
 // Append-only attendance facts. No row is ever updated or deleted by the API;
@@ -166,12 +161,20 @@ model User {
   interests            String    @default("Coffee,Persian music,Poetry")
   isHosting            Boolean   @default(false)
   isPrivateMode        Boolean   @default(false)
+  googleId             String?   @unique
+  appleId              String?   @unique
+  onboardingCompletedAt DateTime?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
   hostedEvents        Event[]              @relation("HostedEvents")
   eventRsvps          EventAttendee[]
+  eventBookmarks      EventBookmark[]
+  eventChatMessages   EventChatMessage[]
   attendanceRecords   AttendanceRecord[]
+  hostFollowsMade     HostFollow[]         @relation("HostFollowsMade")
+  hostFollowers       HostFollow[]         @relation("HostFollowers")
+  pushSubscriptions   PushSubscription[]
   sentInvites         Invite[]             @relation("SentInvites")
   receivedInvites     Invite[]             @relation("ReceivedInvites")
   messages            Message[]
@@ -189,12 +192,6 @@ model User {
   reportsAbout        Report[]             @relation("ReportedUser")
   hostReviewRequests  HostReviewRequest[]
   appeals             ModerationAppeal[]
-  // Optional second factor. The row exists while TOTP enrollment is pending;
-  // login requires a factor only when `totpConfirmedAt` is set or a passkey is
-  // registered.
-  mfa                 MemberMfa?
-  mfaChallenges       MemberMfaChallenge[]
-  passkeys            WebAuthnCredential[]
 
   // discovery queries: filter public users by city, sort by proximity
   @@index([city, isPrivateMode])
@@ -241,6 +238,13 @@ model Event {
   // Existing `description` is public. Private instructions are separate so a
   // host does not have to put an address in public copy.
   privateDetails      String?
+  // Optional Swish details for paid events (priceSEK > 0); serialized only to
+  // the host and approved attendees.
+  swishNumber         String?
+  swishRecipient      String?
+  // Approximate coordinates for public map pin (derived from publicArea/city).
+  latitude            Float?
+  longitude           Float?
   joinPolicy          EventJoinPolicy @default(OPEN)
   // Sample row written by `db:seed`. The API returns it and the UI labels it,
   // so seeded content can never be mistaken for a real gathering.
@@ -249,9 +253,11 @@ model Event {
   // RESTRICT, not CASCADE: a hard user delete must fail rather than erase a
   // host's events and other attendees' history. Account erasure is a soft
   // delete; the tombstone host keeps past events readable.
-  host      User            @relation("HostedEvents", fields: [hostId], references: [id], onDelete: Restrict)
-  attendees EventAttendee[]
-  invites   Invite[]
+  host              User               @relation("HostedEvents", fields: [hostId], references: [id], onDelete: Restrict)
+  attendees         EventAttendee[]
+  bookmarks         EventBookmark[]
+  chatMessages      EventChatMessage[]
+  invites           Invite[]
   attendanceRecords AttendanceRecord[]
 
   // feeds filter by city/category and page by startsAt
@@ -276,12 +282,78 @@ model EventAttendee {
   // kept on the current row so the host can review it after the notification;
   // this is not attendance history (removed when the guest cancels).
   decisionReason String?
+  // Host check-in timestamp recorded on the day of the event.
+  checkedInAt    DateTime?
+  checkedInBy    String?
 
   event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([eventId, userId])
   // "my events" / "going only" lookups by user
+  @@index([userId])
+}
+
+model EventChatMessage {
+  id              String    @id @default(uuid())
+  eventId         String
+  senderId        String
+  text            String
+  clientMessageId String?
+  hiddenAt        DateTime?
+  hiddenReason    String?
+  createdAt       DateTime  @default(now())
+
+  event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sender User  @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, senderId, clientMessageId])
+  @@index([eventId, createdAt])
+  @@index([senderId, createdAt])
+}
+
+model EventBookmark {
+  id        String   @id @default(uuid())
+  userId    String
+  eventId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@index([userId, createdAt])
+  @@index([eventId])
+}
+
+model HostFollow {
+  id         String   @id @default(uuid())
+  followerId String
+  hostId     String
+  createdAt  DateTime @default(now())
+
+  follower User @relation("HostFollowsMade", fields: [followerId], references: [id], onDelete: Cascade)
+  host     User @relation("HostFollowers", fields: [hostId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, hostId])
+  @@index([hostId])
+  @@index([followerId, createdAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  platform  String   @default("web")
+  endpoint  String   @unique
+  p256dh    String?
+  auth      String?
+  fcmToken  String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
 }
 
@@ -476,58 +548,6 @@ model EmailChangeRequest {
 
 // Append-only account-security audit. It records what changed and from which
 // session, never a password, token or full user-agent beyond the bounded copy.
-// Member TOTP state. The secret is AES-GCM ciphertext under MEMBER_MFA_KEY;
-// recovery codes are one-way keyed hashes and are removed when used.
-model MemberMfa {
-  userId             String    @id
-  totpSecretEnc      String?
-  recoveryCodeHashes String[]  @default([])
-  // The last accepted 30-second step makes a captured TOTP non-replayable.
-  lastTotpStep       Int?
-  totpConfirmedAt    DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model MemberMfaChallenge {
-  id                String               @id @default(uuid())
-  userId            String
-  purpose           MfaChallengePurpose
-  // The WebAuthn challenge string, base64url. Only passkey flows set this.
-  webauthnChallenge String?
-  expiresAt         DateTime
-  attempts          Int                  @default(0)
-  usedAt            DateTime?
-  createdAt         DateTime             @default(now())
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId, createdAt])
-  @@index([expiresAt])
-}
-
-// A registered passkey is a second factor on its own. `counter` is advanced
-// from the authenticator's signature counter so a cloned credential is
-// rejected; `id` is the base64url credential id, not a server-generated uuid.
-model WebAuthnCredential {
-  id         String    @id
-  userId     String
-  publicKey  Bytes
-  counter    BigInt    @default(0)
-  transports String[]  @default([])
-  deviceType String?
-  backedUp   Boolean   @default(false)
-  name       String    @default("")
-  createdAt  DateTime  @default(now())
-  lastUsedAt DateTime?
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-}
-
 model SecurityEvent {
   id        String   @id @default(uuid())
   userId    String
@@ -696,49 +716,21 @@ model HostReviewRequest {
 // never accepted by the moderation router, and moderator sessions do not grant
 // access to member endpoints.
 model Moderator {
-  id                 String    @id @default(uuid())
-  email              String    @unique
-  passwordHash       String
-  name               String
-  isActive           Boolean   @default(true)
-  // A password alone is not enough for the internal principal. Enrollment is
-  // performed by an operator CLI, never by a password-only login request.
-  mfaEnabled         Boolean   @default(false)
-  // AES-GCM ciphertext. The TOTP secret is recoverable for verification, so it
-  // must be encrypted at rest; recovery codes are one-way hashes.
-  totpSecretEnc      String?
-  recoveryCodeHashes String[]  @default([])
-  // The last accepted 30-second step prevents replay of a captured TOTP.
-  lastTotpStep       Int?
-  mfaEnrolledAt      DateTime?
-  lastLoginAt        DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   actions        ModerationAction[]
   authEvents     ModeratorAuthEvent[]
   sessions       ModeratorSession[]
-  mfaChallenges  ModeratorMfaChallenge[]
-  decidedAppeals ModerationAppeal[]      @relation("DecidedAppeals")
+  decidedAppeals ModerationAppeal[] @relation("DecidedAppeals")
 
   @@index([isActive])
-}
-
-// A password check creates this short-lived challenge. It is single-use and
-// attempt-limited server-side, so a stale or replayed challenge token cannot
-// be used to create a second session.
-model ModeratorMfaChallenge {
-  id          String    @id @default(uuid())
-  moderatorId String
-  expiresAt   DateTime
-  attempts    Int       @default(0)
-  usedAt      DateTime?
-  createdAt   DateTime  @default(now())
-
-  moderator Moderator @relation(fields: [moderatorId], references: [id], onDelete: Cascade)
-
-  @@index([moderatorId, createdAt])
-  @@index([expiresAt])
 }
 
 // Server-side moderator sessions. The JWT carries this row's id; every request

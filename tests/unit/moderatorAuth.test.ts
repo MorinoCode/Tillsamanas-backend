@@ -95,7 +95,6 @@ beforeEach(() => {
     email: 'mod@example.test',
     name: 'Operator',
     isActive: true,
-    mfaEnabled: true,
   });
   mocks.recentReauth.mockReturnValue(true);
   mocks.recordAuthEvent.mockResolvedValue({ id: 'event-1' });
@@ -213,6 +212,8 @@ describe('requireModerator', () => {
 
   it.each<[string, Record<string, string>]>([
     ['no origin or fetch marker', {}],
+    ['no fetch marker', { host: 'console.example.test', origin: 'https://console.example.test' }],
+    ['no host', { origin: 'https://console.example.test', 'x-requested-with': 'fetch' }],
     ['a foreign origin', { host: 'console.example.test', origin: 'https://evil.example.test', 'x-requested-with': 'fetch' }],
     ['an invalid origin', { host: 'console.example.test', origin: 'not-a-url', 'x-requested-with': 'fetch' }],
   ])('rejects a cookie mutation with %s', async (_label, extraHeaders) => {
@@ -228,6 +229,45 @@ describe('requireModerator', () => {
     expect(res.statusCode).toBe(403);
     expect(res.body.code).toBe('CSRF_REJECTED');
     expect(mocks.verifyToken).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['a foreign origin', { host: 'console.example.test', origin: 'https://web.example.test' }],
+    ['an invalid origin', { host: 'console.example.test', origin: 'not-a-url' }],
+    ['an origin without a host', { origin: 'https://console.example.test' }],
+    ['a cross-site fetch metadata', { host: 'console.example.test', origin: 'https://console.example.test', 'sec-fetch-site': 'same-site' }],
+  ])('rejects a cookie read with %s', async (_label, extraHeaders) => {
+    const res = response();
+    await requireModerator(
+      request({
+        method: 'GET',
+        headers: { cookie: 'tills_moderator=cookie-token', 'user-agent': 'Operator', ...extraHeaders },
+      }),
+      res as any,
+      vi.fn()
+    );
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('CSRF_REJECTED');
+    expect(mocks.verifyToken).not.toHaveBeenCalled();
+  });
+
+  it('accepts a same-origin cookie read', async () => {
+    const next = vi.fn();
+    await requireModerator(
+      request({
+        method: 'GET',
+        headers: {
+          cookie: 'tills_moderator=cookie-token',
+          host: 'console.example.test',
+          origin: 'https://console.example.test',
+          'sec-fetch-site': 'same-origin',
+          'user-agent': 'Operator',
+        },
+      }),
+      response() as any,
+      next
+    );
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   it('accepts a same-origin cookie mutation with the fetch marker', async () => {
@@ -297,8 +337,7 @@ describe('requireModerator', () => {
 
   it.each([
     ['missing', null],
-    ['disabled', { id: 'm1', email: 'mod@example.test', name: 'Operator', isActive: false, mfaEnabled: true }],
-    ['without MFA', { id: 'm1', email: 'mod@example.test', name: 'Operator', isActive: true, mfaEnabled: false }],
+    ['disabled', { id: 'm1', email: 'mod@example.test', name: 'Operator', isActive: false }],
   ])('rejects a %s moderator account', async (_name, moderator) => {
     mocks.findModerator.mockResolvedValue(moderator);
     const res = response();

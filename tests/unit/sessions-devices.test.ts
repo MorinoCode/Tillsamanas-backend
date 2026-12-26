@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const socketMock = vi.hoisted(() => ({
+  io: { name: 'io' } as { name: string } | null,
+  disconnectSessionSockets: vi.fn(async () => undefined),
+}));
+
+vi.mock('../../src/modules/chat/chat.gateway', () => ({
+  getSocketIO: () => socketMock.io,
+  disconnectSessionSockets: socketMock.disconnectSessionSockets,
+}));
+
 const prismaMocks = vi.hoisted(() => ({
   sessionCreate: vi.fn(),
   sessionFindFirst: vi.fn(),
@@ -40,6 +50,7 @@ vi.mock('../../src/services/securityAudit', () => ({
 }));
 
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { config } from '../../src/config';
 import { authCounters } from '../../src/services/authMetrics';
 import {
@@ -546,9 +557,15 @@ describe('sessions', () => {
   });
 
   it('revokes one, all, others and one owned session', async () => {
-    await revokeSessionById('s1');
-    await revokeSessionByRefresh(issueRefreshToken(SID, 3));
-    await revokeSessionByRefresh('legacy-token');
+    await expect(revokeSessionById('s1')).resolves.toEqual({ userId: 'user-1', sessionId: SID });
+    await expect(revokeSessionByRefresh(issueRefreshToken(SID, 3))).resolves.toEqual({
+      userId: 'user-1',
+      sessionId: SID,
+    });
+    await expect(revokeSessionByRefresh('legacy-token')).resolves.toEqual({
+      userId: 'user-1',
+      sessionId: SID,
+    });
     await revokeAllSessions('u1');
     await expect(revokeOtherSessions('u1', 'keep')).resolves.toBe(1);
     await expect(revokeOtherSessions('u1', undefined)).resolves.toBe(1);
@@ -569,6 +586,49 @@ describe('sessions', () => {
       id: 's1',
       userId: 'u1',
     });
+    expect(prismaMocks.sessionFindFirst).toHaveBeenCalledWith({
+      where: { id: 's1' },
+      select: { id: true, userId: true },
+    });
+
+    // Unknown credentials still hit the idempotent update but report no owner.
+    prismaMocks.sessionFindFirst.mockResolvedValueOnce(null);
+    await expect(revokeSessionById('missing')).resolves.toBeNull();
+    prismaMocks.sessionFindFirst.mockResolvedValueOnce(null);
+    await expect(revokeSessionByRefresh('missing-token')).resolves.toBeNull();
+  });
+
+  it('closes the revoked session socket when a retired token is replayed', async () => {
+    const issued = await createSession('user-1');
+    socketMock.disconnectSessionSockets.mockClear();
+    prismaMocks.sessionFindFirst.mockResolvedValue(
+      storedSession({
+        id: issued.sessionId,
+        tokenHash: sha('current'),
+        tokenGeneration: 1,
+        previousTokenHash: sha(issued.refreshToken),
+        replayTokenUntil: new Date(Date.now() - 1_000),
+      })
+    );
+
+    await expect(rotateSession(issued.refreshToken, undefined, 30_000)).resolves.toMatchObject({
+      outcome: 'reused',
+    });
+    expect(socketMock.disconnectSessionSockets).toHaveBeenCalledWith(socketMock.io, 'user-1', {
+      onlySessionId: issued.sessionId,
+    });
+
+    // Reuse with no Socket.IO server attached skips the socket teardown.
+    socketMock.disconnectSessionSockets.mockClear();
+    socketMock.io = null;
+    try {
+      await expect(rotateSession(issued.refreshToken, undefined, 30_000)).resolves.toMatchObject({
+        outcome: 'reused',
+      });
+      expect(socketMock.disconnectSessionSockets).not.toHaveBeenCalled();
+    } finally {
+      socketMock.io = { name: 'io' };
+    }
   });
 
   it('lists active sessions and flags the caller', async () => {
@@ -632,6 +692,29 @@ describe('devices', () => {
     );
     expect(audit.recordSecurityEvent).toHaveBeenCalledWith(
       expect.objectContaining({ event: 'NEW_DEVICE', ip: '203.0.113.9' })
+    );
+  });
+
+  it('writes the new-device alert and audit through the login transaction', async () => {
+    const tx = {
+      knownDevice: {
+        findUnique: prismaMocks.deviceFindUnique,
+        create: prismaMocks.deviceCreate,
+        update: prismaMocks.deviceUpdate,
+      },
+    } as unknown as Prisma.TransactionClient;
+    await touchKnownDevice(
+      { id: 'u1', email: 'a@example.test', locale: 'sv' },
+      request({ 'user-agent': 'Firefox' }),
+      { alertOnNew: true, tx }
+    );
+    expect(outbox.enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'security_new_device' }),
+      { client: tx }
+    );
+    expect(audit.recordSecurityEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'NEW_DEVICE', ip: '203.0.113.9' }),
+      tx
     );
   });
 

@@ -17,11 +17,14 @@ import { webhookRoutes } from './modules/webhooks/webhooks.routes';
 import { emailRoutes } from './modules/email/email.routes';
 import { moderationRoutes } from './modules/moderation/moderation.routes';
 import { appealRoutes } from './modules/appeals/appeals.routes';
+import { uploadRoutes } from './modules/uploads/uploads.routes';
+import { UploadsController } from './modules/uploads/uploads.controller';
 import { errorHandler } from './middlewares/error';
-import { apiLimiter } from './middlewares/rateLimit';
+import { apiLimiter, readyLimiter } from './middlewares/rateLimit';
 import { publicCache } from './middlewares/publicCache';
 import { correlation } from './middlewares/correlation';
 import { httpMetrics } from './middlewares/metrics';
+import { sanitizeInput } from './middlewares/sanitizeInput';
 import { buildMetricsReport } from './services/metricsReport';
 import { INSTANCE_ID } from './utils/instance';
 import { timingSafeEqual } from 'crypto';
@@ -37,6 +40,16 @@ export function createApp() {
 
   // Global Middlewares
   app.disable('x-powered-by');
+  // Baseline security headers on every API response (defense-in-depth alongside reverse proxy).
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (config.isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   // Express's default numeric trust-proxy trusts any immediate peer, which
   // lets a sibling container spoof req.ip (and evade per-IP rate limits).
   // Trust only the configured ingress proxy; the moderation helper applies the
@@ -51,8 +64,9 @@ export function createApp() {
   app.use(
     cors({
       origin: config.corsOrigin,
-      // The data export is a cross-origin download, so the browser can only
-      // read the server-chosen filename when this header is exposed.
+      // Data exports and event calendar files are cross-origin downloads, so
+      // the browser can only read the server-chosen filename when this header
+      // is exposed.
       exposedHeaders: ['x-request-id', 'content-disposition'],
       // Flag-off keeps the pre-migration response headers byte-identical. The
       // cookie-refresh flow needs credentialed CORS for the same allowed
@@ -62,6 +76,7 @@ export function createApp() {
   );
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+  app.use(sanitizeInput);
   app.use(httpMetrics);
 
   // Liveness: process is up (used by the container healthcheck). `instance`
@@ -79,7 +94,8 @@ export function createApp() {
   });
 
   // Readiness: this instance can actually serve traffic (database reachable).
-  app.get('/api/ready', async (req, res) => {
+  // Every call runs a database query, so the probe is rate limited before it.
+  app.get('/api/ready', readyLimiter, async (req, res) => {
     try {
       await prisma.$queryRaw`SELECT 1`;
       res.status(200).json({ status: 'ready' });
@@ -110,13 +126,16 @@ export function createApp() {
 
   // The JSON document is the source of truth for the contract snapshot; the
   // interactive page uses the same object, so the two cannot disagree.
-  app.get('/api/openapi.json', (req, res) => {
+  app.get('/api/openapi.json', apiLimiter, (req, res) => {
     res.set('cache-control', 'no-store');
     res.json(swaggerDocument);
   });
 
   // Interactive Swagger UI documentation
-  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+  app.use('/api/docs', apiLimiter, swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+
+  // Publicly serve processed WebP uploads with strict filename allowlist + rate limit.
+  app.get('/uploads/:kind/:filename', apiLimiter, UploadsController.serveUploadedImage as any);
 
   // API V1: per-IP ceiling, then short-lived caches for anonymous feeds.
   app.use('/api/v1', apiLimiter);
@@ -135,6 +154,7 @@ export function createApp() {
   app.use('/api/v1/email', emailRoutes);
   app.use('/api/v1/appeals', appealRoutes);
   app.use('/api/v1/moderation', moderationRoutes);
+  app.use('/api/v1/uploads', uploadRoutes);
 
   // Global Error Handler
   app.use(errorHandler);

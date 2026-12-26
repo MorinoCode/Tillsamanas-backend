@@ -147,6 +147,9 @@ describe('auth', () => {
 
   it('logs in with a session and records the device', async () => {
     prismaMock.user.findFirst.mockResolvedValue(user());
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([{ id: 'u1', deletedAt: null, password: 'hash:correct' }]);
     const res = await request(app)
       .post('/api/v1/auth/login')
       .send({ email: 'U1@Example.test', password: 'correct' });
@@ -155,6 +158,18 @@ describe('auth', () => {
     expect(res.headers['set-cookie']).toBeUndefined();
     expect(res.body.data.user.email).toBe('u1@example.test');
     expect(prismaMock.knownDevice.findUnique).toHaveBeenCalled();
+  });
+
+  it('drops an in-flight password login when the password hash changed before the lock', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user());
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([{ id: 'u1', deletedAt: null, password: 'hash:rotated' }]);
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'u1@example.test', password: 'correct' });
+    expect(res.status).toBe(401);
+    expect(prismaMock.session.create).not.toHaveBeenCalled();
   });
 
   it('answers password-forgot identically for known and unknown addresses', async () => {
@@ -170,6 +185,9 @@ describe('auth', () => {
     expect(unknown.status).toBe(200);
 
     prismaMock.user.findFirst.mockResolvedValueOnce(user());
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([{ id: 'u1', email: 'u1@example.test', deletedAt: null }]);
     const known = await request(app)
       .post('/api/v1/auth/forgot-password')
       .send({ email: 'u1@example.test', lang: 'fa' });
@@ -185,6 +203,14 @@ describe('auth', () => {
       .send({ token: 'too-short', password: 'long-enough' });
     expect(invalid.status).toBe(400);
 
+    prismaMock.authToken.findUnique.mockResolvedValueOnce(null);
+    const unknown = await request(app)
+      .post('/api/v1/auth/reset-password')
+      .send({ token: 'x'.repeat(20), password: 'long-enough' });
+    expect(unknown.status).toBe(400);
+
+    prismaMock.authToken.findUnique.mockResolvedValueOnce({ userId: 'u1' });
+    prismaMock.user.findUnique.mockResolvedValueOnce(user());
     prismaMock.authToken.updateMany.mockResolvedValueOnce({ count: 0 });
     const expired = await request(app)
       .post('/api/v1/auth/reset-password')
@@ -193,6 +219,7 @@ describe('auth', () => {
 
     prismaMock.authToken.updateMany.mockResolvedValueOnce({ count: 1 });
     prismaMock.authToken.findUnique.mockResolvedValue({ userId: 'u1' });
+    prismaMock.user.findUnique.mockResolvedValueOnce(user());
     const ok = await request(app)
       .post('/api/v1/auth/reset-password')
       .send({ token: 'x'.repeat(20), password: 'long-enough' });
@@ -209,6 +236,7 @@ describe('auth', () => {
     expect(invalid.status).toBe(400);
 
     prismaMock.authToken.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.user.findUnique.mockResolvedValueOnce(user());
     const ok = await request(app)
       .post('/api/v1/auth/verify-email')
       .send({ token: 'x'.repeat(20) });

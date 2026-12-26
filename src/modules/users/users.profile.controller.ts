@@ -1,18 +1,15 @@
 import { Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
-import { z } from 'zod';
-import bcrypt from 'bcryptjs';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { serializeUser } from '../../utils/serializeUser';
-import { sendMail } from '../../services/mailer';
-import { accountDeletedEmail } from '../../services/emailTemplates';
-import { isLanguage } from '../../services/lang';
+import { isOfficialHostEmail } from '../../utils/officialHost';
+import { getMissingProfileFields } from '../../services/profileCompleteness';
 import { findCity } from '../../data/cities';
-import { cancelUpcomingEventsForHost } from '../../services/accountDeletion';
+import { lockLiveUser } from '../../services/userLocks';
 import { clearPendingMemberMail } from '../../services/emailOutbox';
-import { clearRefreshCookie } from '../../services/refreshCookie';
 import { parseJsonArray, splitCsv, updateProfileSchema } from './users.shared';
+import { deleteMe } from './users.erasure';
 
 /** Notification payloads are JSON strings in the database. */
 function parseJson(value: string): unknown {
@@ -31,25 +28,37 @@ export const profileMethods = {
       const user = await prisma.user.findUnique({
         where: { id: userId },
         include: {
-          _count: { select: { eventRsvps: true } }
-        }
+          _count: { select: { eventRsvps: true } },
+        },
       });
 
       if (!user) {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
 
+      const hasPassword = typeof user.password === 'string' && user.password.length > 0;
       const { password: _password, _count, ...profile } = user;
+      const interests = splitCsv(user.interests);
+      const missingProfileFields = getMissingProfileFields({
+        name: user.name,
+        age: user.age,
+        city: user.city,
+        interests,
+      });
 
       return res.status(200).json({
         success: true,
         data: {
           ...profile,
+          hasPassword,
           photos: parseJsonArray(user.photos),
           languages: splitCsv(user.languages),
-          interests: splitCsv(user.interests),
-          eventsJoinedCount: _count.eventRsvps
-        }
+          interests,
+          canHostExclusive: isOfficialHostEmail(user.email),
+          eventsJoinedCount: _count.eventRsvps,
+          missingProfileFields,
+          profileComplete: missingProfileFields.length === 0,
+        },
       });
     } catch (err) {
       next(err);
@@ -105,13 +114,44 @@ export const profileMethods = {
         updateData.photos = JSON.stringify([parsed.avatarUrl]);
       }
 
-      const updated = await prisma.user.update({
-        where: { id: userId },
-        data: updateData,
-        // The profile screen shows this count. Returning a profile without it
-        // made the number fall back to the current feed after every save.
-        include: { _count: { select: { eventRsvps: true } } }
+      const updated = await prisma.$transaction(async (tx) => {
+        if (!(await lockLiveUser(tx, userId))) return null;
+        if (parsed.onboardingCompleted === true) {
+          const current =
+            typeof tx.user.findUnique === 'function'
+              ? await tx.user.findUnique({
+                  where: { id: userId },
+                  select: { name: true, age: true, city: true, interests: true },
+                })
+              : null;
+          const resulting = {
+            name: parsed.name !== undefined ? parsed.name : current?.name,
+            age: parsed.age !== undefined ? parsed.age : current?.age,
+            city:
+              parsed.city !== undefined
+                ? (updateData.city as string)
+                : current?.city,
+            interests:
+              parsed.interests !== undefined
+                ? parsed.interests
+                : current?.interests,
+          };
+          // Never mark onboarding complete if any required profile field is still missing.
+          if (!current || getMissingProfileFields(resulting).length === 0) {
+            updateData.onboardingCompletedAt = new Date();
+          }
+        }
+        return tx.user.update({
+          where: { id: userId },
+          data: updateData,
+          // The profile screen shows this count. Returning a profile without it
+          // made the number fall back to the current feed after every save.
+          include: { _count: { select: { eventRsvps: true } } },
+        });
       });
+      if (!updated) {
+        return res.status(404).json({ success: false, message: 'User not found' });
+      }
 
       if (updated.email && (parsed.emailNotifications === false || parsed.eventReminders === false)) {
         // Opting out must cancel mail already queued, not only stop future
@@ -127,18 +167,30 @@ export const profileMethods = {
         );
       }
 
+      const hasPassword = typeof updated.password === 'string' && updated.password.length > 0;
       const { password: _password, _count, ...profile } = updated;
+      const updatedInterests = splitCsv(updated.interests);
+      const missingProfileFields = getMissingProfileFields({
+        name: updated.name,
+        age: updated.age,
+        city: updated.city,
+        interests: updatedInterests,
+      });
 
       return res.status(200).json({
         success: true,
         message: 'Profile updated successfully',
         data: {
           ...profile,
+          hasPassword,
           photos: parseJsonArray(updated.photos),
           languages: splitCsv(updated.languages),
-          interests: splitCsv(updated.interests),
-          eventsJoinedCount: _count.eventRsvps
-        }
+          interests: updatedInterests,
+          canHostExclusive: isOfficialHostEmail(updated.email),
+          eventsJoinedCount: _count.eventRsvps,
+          missingProfileFields,
+          profileComplete: missingProfileFields.length === 0,
+        },
       });
     } catch (err) {
       next(err);
@@ -172,15 +224,15 @@ export const profileMethods = {
         prisma.event.findMany({
           where: { hostId: userId, hiddenAt: null },
           orderBy: { startsAt: 'desc' },
-          select: { id: true, title: true, startsAt: true, endsAt: true, city: true, venue: true, isDemo: true }
+          select: { id: true, title: true, startsAt: true, endsAt: true, city: true, venue: true, isDemo: true },
         }),
         prisma.eventAttendee.findMany({
           where: { userId, event: { hiddenAt: null } },
           orderBy: { joinedAt: 'desc' },
           select: {
             joinedAt: true,
-            event: { select: { id: true, title: true, startsAt: true, city: true } }
-          }
+            event: { select: { id: true, title: true, startsAt: true, city: true } },
+          },
         }),
         prisma.attendanceRecord.findMany({
           where: { userId },
@@ -196,12 +248,12 @@ export const profileMethods = {
         prisma.invite.findMany({
           where: { senderId: userId },
           orderBy: { createdAt: 'desc' },
-          select: { id: true, type: true, status: true, createdAt: true, planType: true, planWhen: true, planLocation: true, planNote: true }
+          select: { id: true, type: true, status: true, createdAt: true, planType: true, planWhen: true, planLocation: true, planNote: true },
         }),
         prisma.invite.findMany({
           where: { recipientId: userId },
           orderBy: { createdAt: 'desc' },
-          select: { id: true, type: true, status: true, createdAt: true, planType: true, planWhen: true, planLocation: true, planNote: true }
+          select: { id: true, type: true, status: true, createdAt: true, planType: true, planWhen: true, planLocation: true, planNote: true },
         }),
         prisma.chatConversation.findMany({
           where: { OR: [{ user1Id: userId }, { user2Id: userId }] },
@@ -214,9 +266,9 @@ export const profileMethods = {
             messages: {
               where: { hiddenAt: null },
               orderBy: { createdAt: 'asc' },
-              select: { id: true, senderId: true, text: true, createdAt: true, isRead: true }
-            }
-          }
+              select: { id: true, senderId: true, text: true, createdAt: true, isRead: true },
+            },
+          },
         }),
         prisma.report.findMany({
           where: { reporterId: userId },
@@ -229,13 +281,13 @@ export const profileMethods = {
             details: true,
             status: true,
             createdAt: true,
-            resolvedAt: true
-          }
+            resolvedAt: true,
+          },
         }),
         prisma.notification.findMany({
           where: { userId },
           orderBy: { createdAt: 'desc' },
-          select: { id: true, type: true, data: true, readAt: true, createdAt: true }
+          select: { id: true, type: true, data: true, readAt: true, createdAt: true },
         }),
         prisma.session.findMany({
           where: { userId },
@@ -246,9 +298,9 @@ export const profileMethods = {
             createdAt: true,
             lastUsedAt: true,
             expiresAt: true,
-            revokedAt: true
-          }
-        })
+            revokedAt: true,
+          },
+        }),
       ]);
       const notifications = rawNotifications.map((notification) => ({
         ...notification,
@@ -267,7 +319,7 @@ export const profileMethods = {
         conversations,
         reports,
         notifications,
-        sessions
+        sessions,
       };
 
       res.setHeader('Cache-Control', 'no-store');
@@ -282,226 +334,5 @@ export const profileMethods = {
     }
   },
 
-  /**
-   * Right to erasure, implemented as an anonymous tombstone instead of a hard
-   * delete.
-   *
-   * A hard delete used to cascade into events this member hosted and into every
-   * conversation they participated in. One person leaving therefore erased
-   * other people's gatherings and chat history. The row now stays with no PII:
-   * upcoming hosted events are cancelled and attendees notified, past events
-   * keep a "former member" host, and shared threads remain readable by the other
-   * participant without this member's messages.
-   */
-  async deleteMe(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-    try {
-      const { password, lang } = z
-        .object({
-          password: z.string().min(1, 'Password is required'),
-          lang: z.string().optional()
-        })
-        .parse(req.body);
-      const userId = req.user!.id;
-
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { id: true, password: true, email: true, deletedAt: true }
-      });
-      if (!user || user.deletedAt) {
-        return res.status(404).json({ success: false, message: 'User not found' });
-      }
-
-      const valid = await bcrypt.compare(password, user.password ?? '');
-      if (!valid) {
-        return res.status(403).json({ success: false, message: 'Password is incorrect' });
-      }
-
-      // Cancel upcoming hosted events first: this needs the member's row and
-      // the attendee list, and it is the part that prevents people arriving at
-      // an event whose host has disappeared.
-      try {
-        await cancelUpcomingEventsForHost(userId);
-      } catch (cancelError) {
-        console.error('[account] could not cancel hosted events:', (cancelError as Error).message);
-        return res.status(503).json({
-          success: false,
-          message: 'Account deletion could not finish. Please try again.',
-        });
-      }
-
-      await prisma.$transaction(async (tx) => {
-        const [sentInvites, receivedInvites] = await Promise.all([
-          tx.invite.findMany({ where: { senderId: userId }, select: { id: true, type: true } }),
-          tx.invite.findMany({ where: { recipientId: userId }, select: { id: true } }),
-        ]);
-        const sentInviteIds = sentInvites.map((invite) => invite.id);
-        const receivedInviteIds = receivedInvites.map((invite) => invite.id);
-        const planInviteIds = sentInvites
-          .filter((invite) => invite.type === 'PLAN')
-          .map((invite) => invite.id);
-        const [hostReviews, authoredReports, appeals] = await Promise.all([
-          tx.hostReviewRequest.findMany({ where: { userId }, select: { id: true } }),
-          tx.report.findMany({ where: { reporterId: userId }, select: { id: true } }),
-          tx.moderationAppeal.findMany({ where: { userId }, select: { id: true } }),
-        ]);
-        const hostReviewIds = hostReviews.map((request) => request.id);
-        const authoredReportIds = authoredReports.map((report) => report.id);
-        const appealIds = appeals.map((appeal) => appeal.id);
-
-        // Notifications live in other members' inboxes. Keep the notice but
-        // replace the departing member's display name in the JSON payload.
-        const inviteNotices = await tx.notification.findMany({
-          where: {
-            userId: { not: userId },
-            type: { in: ['INVITE_RECEIVED', 'INVITE_ACCEPTED'] },
-          },
-          select: { id: true, data: true },
-        });
-        for (const notice of inviteNotices) {
-          let data: Record<string, unknown>;
-          try {
-            data = JSON.parse(notice.data);
-          } catch {
-            continue;
-          }
-          const inviteId = typeof data.inviteId === 'string' ? data.inviteId : null;
-          if (!inviteId) continue;
-          let changed = false;
-          if (sentInviteIds.includes(inviteId) && typeof data.senderName === 'string') {
-            data.senderName = 'Deleted member';
-            changed = true;
-          }
-          if (receivedInviteIds.includes(inviteId) && typeof data.acceptedByName === 'string') {
-            data.acceptedByName = 'Deleted member';
-            changed = true;
-          }
-          if (changed) {
-            await tx.notification.update({
-              where: { id: notice.id },
-              data: { data: JSON.stringify(data) },
-            });
-          }
-        }
-
-        // The member's own content goes; the other participant's history stays.
-        await tx.message.deleteMany({ where: { senderId: userId } });
-        await tx.eventAttendee.deleteMany({ where: { userId } });
-        await tx.session.deleteMany({ where: { userId } });
-        await tx.authToken.deleteMany({ where: { userId } });
-        await tx.notification.deleteMany({ where: { userId } });
-        // A pending invitation must not outlive the account: accepting it would
-        // open a conversation with somebody who can no longer answer. Accepted
-        // invites stay because the shared conversation is anchored to them.
-        await tx.invite.deleteMany({
-          where: {
-            status: { not: 'ACCEPTED' },
-            OR: [{ senderId: userId }, { recipientId: userId }],
-          },
-        });
-        await tx.block.deleteMany({
-          where: { OR: [{ blockerId: userId }, { blockedId: userId }] }
-        });
-        // A review note is member-authored free text and can contain contact
-        // details. Delete the queue row entirely rather than retaining it.
-        await tx.hostReviewRequest.deleteMany({ where: { userId } });
-        // An appeal message is member-authored free text too, and the row also
-        // snapshots the suspension reason. Erasure must not leave either behind.
-        await tx.moderationAppeal.deleteMany({ where: { userId } });
-
-        // A report's `details` field is free text authored by the reporter.
-        // Reports about the departing member remain as third-party evidence.
-        await tx.report.updateMany({
-          where: { reporterId: userId },
-          data: { details: null },
-        });
-
-        // Accepted invitations stay for the shared conversation invariant, but
-        // the plan fields and plan-derived conversation title are their text.
-        if (sentInviteIds.length > 0) {
-          await tx.invite.updateMany({
-            where: { id: { in: sentInviteIds } },
-            data: { planType: null, planWhen: null, planLocation: null, planNote: null },
-          });
-        }
-        if (planInviteIds.length > 0) {
-          await tx.chatConversation.updateMany({
-            where: { inviteId: { in: planInviteIds } },
-            data: { contextTitle: 'Conversation' },
-          });
-        }
-
-        // Emails already queued to the member, or emails about their invitation
-        // that contain their name and plan text, must not outlive the account.
-        if (user.email) {
-          await tx.emailOutbox.deleteMany({ where: { to: user.email.toLowerCase() } });
-          await tx.emailSuppression.deleteMany({
-            where: { email: { equals: user.email, mode: 'insensitive' } },
-          });
-          // The complaint and bounce event logs are address history too; they
-          // must not outlive the erased account just because they are
-          // append-only for their rate windows.
-          await tx.emailComplaint.deleteMany({
-            where: { email: { equals: user.email, mode: 'insensitive' } },
-          });
-          await tx.emailBounce.deleteMany({
-            where: { email: { equals: user.email, mode: 'insensitive' } },
-          });
-        }
-        const accountMailKeys = [
-          ...hostReviewIds.map((id) => 'host-review:' + id),
-          ...authoredReportIds.map((id) => 'report:' + id),
-          ...appealIds.map((id) => 'appeal:' + id),
-          ...appealIds.map((id) => 'appeal-outcome:' + id),
-          ...sentInviteIds.map((id) => 'invite-received:' + id),
-          ...receivedInviteIds.map((id) => 'invite-accepted:' + id),
-        ];
-        if (accountMailKeys.length > 0) {
-          await tx.emailOutbox.deleteMany({ where: { dedupeKey: { in: accountMailKeys } } });
-        }
-
-        await tx.user.update({
-          where: { id: userId },
-          data: {
-            email: null,
-            phone: null,
-            password: null,
-            name: 'Deleted member',
-            age: null,
-            avatarUrl: '/assets/images/avatar-placeholder.png',
-            photos: '[]',
-            city: '',
-            latitude: null,
-            longitude: null,
-            languages: '',
-            bio: '',
-            interests: '',
-            isPrivateMode: true,
-            isVerified: false,
-            isHosting: false,
-            isDemo: false,
-            canHostOverride: false,
-            emailNotifications: false,
-            eventReminders: false,
-            deletedAt: new Date()
-          }
-        });
-      });
-
-      if (user.email) {
-        try {
-          const mail = accountDeletedEmail(isLanguage(lang) ? lang : 'en');
-          await sendMail({ to: user.email, ...mail });
-        } catch (mailError) {
-          // Deletion is complete. A receipt failure must not invite a retry.
-          console.error('[mail] account deletion receipt failed');
-        }
-      }
-
-      clearRefreshCookie(res);
-      res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).json({ success: true, message: 'Account deleted' });
-    } catch (err) {
-      next(err);
-    }
-  },
+  deleteMe,
 };

@@ -3,12 +3,14 @@ import { prisma } from '../db/prisma';
 import { getSocketIO } from '../modules/chat/chat.gateway';
 import { invalidatePublicCache } from '../middlewares/publicCache';
 import { redactEventText } from './eventVisibility';
-import { enqueueEmail } from './emailOutbox';
+import { enqueueEmail, kickEmailOutbox } from './emailOutbox';
 import { suspensionEmail } from './emailTemplates';
 import { appealUrl } from './appealTokens';
 import { isLanguage, type Language } from './lang';
 import { revokedSessionData } from './sessions';
 import { inviteGreeting, inviteLanguage } from './inviteCopy';
+import { eventPageUrls, pingIndexNow } from './indexNow';
+import { lockLiveUser } from './userLocks';
 
 export async function recordModerationAction(input: {
   moderatorId: string;
@@ -233,6 +235,8 @@ export async function hideEventInTransaction(
 export async function finishEventHidden(eventId: string): Promise<void> {
   await emitEventVisibility(eventId, 'EVENT_HIDDEN');
   await invalidatePublicCache();
+  // The public page now answers 404; tell IndexNow so it can drop the URL.
+  void pingIndexNow(eventPageUrls(eventId));
 }
 
 export async function hideEvent(input: {
@@ -260,9 +264,12 @@ export async function restoreEvent(input: { moderatorId: string; eventId: string
         privateVenue: true,
         privateVenueHistory: true,
         hiddenAt: true,
+        host: { select: { deletedAt: true } },
       },
     });
-    if (!fresh) return null;
+    // Restoring an erased host's upcoming event would resurrect an account
+    // that erasure already cancelled and tombstoned.
+    if (!fresh || fresh.host.deletedAt) return null;
     await tx.event.update({
       where: { id: fresh.id },
       data: { hiddenAt: null, hiddenReason: null },
@@ -289,6 +296,7 @@ export async function restoreEvent(input: { moderatorId: string; eventId: string
   if (!event) return null;
   await emitEventVisibility(event.id, 'EVENT_RESTORED');
   await invalidatePublicCache();
+  void pingIndexNow(eventPageUrls(event.id));
   return { id: event.id };
 }
 
@@ -297,6 +305,7 @@ export type SuspendedUser = {
   email: string | null;
   locale: string | null;
   until: Date;
+  suspendedAt: Date;
 };
 
 export async function suspendUserInTransaction(
@@ -309,6 +318,11 @@ export async function suspendUserInTransaction(
   }
 ): Promise<SuspendedUser | null> {
   const until = new Date(Date.now() + input.days * 24 * 60 * 60 * 1000);
+  const suspendedAt = new Date();
+  // Take the same per-user lock as erasure before reading or writing the row,
+  // so a suspension cannot commit on a tombstoned account and an erasure that
+  // runs after this transaction clears the suspension fields it set.
+  if (!(await lockLiveUser(tx, input.userId, { forUpdate: true }))) return null;
   const user = await tx.user.findUnique({
     where: { id: input.userId },
     select: { id: true, email: true, locale: true, deletedAt: true },
@@ -324,7 +338,7 @@ export async function suspendUserInTransaction(
   await tx.user.update({
     where: { id: user.id },
     data: {
-      suspendedAt: new Date(),
+      suspendedAt,
       suspendedUntil: until,
       suspensionReason: input.reason.trim(),
       suspendedBy: input.moderatorId,
@@ -341,42 +355,45 @@ export async function suspendUserInTransaction(
     },
     tx
   );
-  return { id: user.id, email: user.email, locale: user.locale, until };
+  // Queue the notice in the same transaction as the suspension. Erasure
+  // clears queued mail under the same user locks, so neither ordering can
+  // leave an account_suspended email for an erased account.
+  const email = user.email;
+  if (email) {
+    const lang = isLanguage(user.locale) ? user.locale : 'fa';
+    const mail = suspensionEmail(lang, {
+      reason: input.reason.trim(),
+      until,
+      appealUrl: appealUrl({ ...user, email, until, suspendedAt }, lang),
+    });
+    await enqueueEmail(
+      {
+        to: email,
+        subject: mail.subject,
+        text: mail.text,
+        kind: 'account_suspended',
+        userId: user.id,
+        locale: lang,
+        dedupeKey: `suspension:${user.id}:${until.getTime()}`,
+      },
+      { client: tx }
+    );
+  }
+  return { id: user.id, email: user.email, locale: user.locale, until, suspendedAt };
 }
 
 /**
  * Side effects that must wait until the suspension transaction commits:
- * revoking sessions, disconnecting sockets and the transactional notice with the
- * reason, end date and a signed appeal link that works without a session.
+ * disconnecting sockets and draining the notice queued in that transaction.
  */
-export async function finishSuspension(user: SuspendedUser, reason: string): Promise<void> {
-  // Sessions were revoked in the suspension transaction. Everything left is
-  // best-effort: a socket adapter failure must not skip the appeal notice.
+export async function finishSuspension(user: SuspendedUser): Promise<void> {
+  // Sessions were revoked and the notice queued in the transaction. A socket
+  // adapter failure must not skip the outbox kick.
+  kickEmailOutbox();
   try {
     getSocketIO()?.in(user.id).disconnectSockets(true);
   } catch (err) {
     console.error('[moderation] could not disconnect suspended sockets:', (err as Error).message);
-  }
-
-  if (!user.email) return;
-  const lang = isLanguage(user.locale) ? user.locale : 'fa';
-  const mail = suspensionEmail(lang, {
-    reason: reason.trim(),
-    until: user.until,
-    appealUrl: appealUrl(user.id, user.until, lang),
-  });
-  try {
-    await enqueueEmail({
-      to: user.email,
-      subject: mail.subject,
-      text: mail.text,
-      kind: 'account_suspended',
-      userId: user.id,
-      locale: lang,
-      dedupeKey: `suspension:${user.id}:${user.until.getTime()}`,
-    });
-  } catch (err) {
-    console.error('[moderation] suspension email could not be queued:', (err as Error).message);
   }
 }
 
@@ -388,7 +405,7 @@ export async function suspendUser(input: {
 }) {
   const user = await prisma.$transaction((tx) => suspendUserInTransaction(tx, input));
   if (!user) return null;
-  await finishSuspension(user, input.reason);
+  await finishSuspension(user);
   return { id: user.id, suspendedUntil: user.until };
 }
 

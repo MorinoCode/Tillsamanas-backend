@@ -6,14 +6,12 @@ const OPS_ALERT_COOLDOWN_MS = 10 * 60 * 1000;
 
 export type ModeratorAlertKind =
   | 'failed_login'
-  | 'mfa_failed'
   | 'new_ip'
-  | 'recovery_code_used'
   | 'session_drift';
 
 /**
- * Security alerts contain facts for the moderator/operator, never a password,
- * TOTP secret, recovery code or session bearer token.
+ * Security alerts contain facts for the moderator/operator, never a password
+ * or session bearer token.
  */
 export async function alertModeratorSecurity(input: {
   kind: ModeratorAlertKind;

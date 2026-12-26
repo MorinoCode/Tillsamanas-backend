@@ -1,7 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
-import { AuthenticatedRequest } from '../../middlewares/auth';
+import { AuthenticatedRequest, isSuspended } from '../../middlewares/auth';
 import { redactEventText } from '../../services/eventVisibility';
 import {
   DEFAULT_NEARBY_LIMIT,
@@ -108,6 +108,7 @@ export const discoveryMethods = {
           AND u."isPrivateMode" = false
           AND u."isDemo" = false
           AND u."deletedAt" IS NULL
+          AND (u."suspendedAt" IS NULL OR (u."suspendedUntil" IS NOT NULL AND u."suspendedUntil" <= NOW()))
           ${testAccountFilter}
           AND u."latitude" IS NOT NULL
           AND u."longitude" IS NOT NULL
@@ -190,6 +191,7 @@ export const discoveryMethods = {
         ? clamp(parsedLimit, 1, MAX_RANDOM_LIMIT)
         : 5;
 
+      const now = new Date();
       const currentUserId = req.user?.id;
       const where: Prisma.UserWhereInput = {
         isPrivateMode: false,
@@ -198,8 +200,12 @@ export const discoveryMethods = {
         // Throwaway accounts created by the end-to-end suites are real rows, and
         // the landing page presented them as community members. Seeded members
         // have no email at all, and `NOT (email LIKE …)` is NULL for them, so
-        // the null case has to be spelled out.
-        OR: [{ email: null }, { NOT: { email: { endsWith: '@example.test' } } }],
+        // the null case has to be spelled out. Actively suspended accounts are
+        // also excluded from discovery.
+        AND: [
+          { OR: [{ email: null }, { NOT: { email: { endsWith: '@example.test' } } }] },
+          { OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }] },
+        ],
         ...(currentUserId
           ? {
               id: { not: currentUserId },
@@ -240,17 +246,32 @@ export const discoveryMethods = {
   async getUserById(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
+      const now = new Date();
       const user = await prisma.user.findUnique({
         where: { id },
         select: {
           ...PUBLIC_USER_FIELDS,
           isPrivateMode: true,
           deletedAt: true,
+          suspendedAt: true,
+          suspendedUntil: true,
           _count: { select: { eventRsvps: true } },
           eventRsvps: {
             take: 1,
-            orderBy: { joinedAt: 'desc' },
-            where: { status: 'APPROVED', event: { hiddenAt: null, cancelledAt: null } },
+            orderBy: { event: { startsAt: 'asc' } },
+            where: {
+              status: 'APPROVED',
+              event: {
+                hiddenAt: null,
+                cancelledAt: null,
+                joinPolicy: { not: 'INVITE_ONLY' },
+                startsAt: { gt: now },
+                host: {
+                  blocksMade: { none: { blockedId: req.user!.id } },
+                  blocksReceived: { none: { blockerId: req.user!.id } },
+                },
+              },
+            },
             select: {
               event: {
                 select: {
@@ -269,11 +290,11 @@ export const discoveryMethods = {
         }
       });
 
-      if (!user || user.deletedAt) {
+      if (!user || user.deletedAt || (user.id !== req.user!.id && isSuspended(user))) {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
 
-      const block = await prisma.block.findFirst({
+      const blocks = await prisma.block.findMany({
         where: {
           OR: [
             { blockerId: req.user!.id, blockedId: user.id },
@@ -283,12 +304,14 @@ export const discoveryMethods = {
         select: { blockerId: true }
       });
 
-      // If they blocked the viewer, do not confirm the profile exists. If the
-      // viewer blocked them, the profile is still returned with an explicit
-      // state so the UI can offer "unblock".
-      if (block && block.blockerId === user.id) {
+      // If they blocked the viewer, do not confirm the profile exists—even when
+      // the viewer has also blocked them (mutual block). If only the viewer
+      // blocked them, the profile is still returned with an explicit state so
+      // the UI can offer "unblock".
+      if (blocks.some((b) => b.blockerId === user.id)) {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
+      const isBlockedByMe = blocks.some((b) => b.blockerId === req.user!.id);
 
       // Private mode hides a profile from every member who has not opened a
       // conversation with them; 404 avoids confirming that the id exists.
@@ -333,7 +356,7 @@ export const discoveryMethods = {
           bio: user.bio,
           interests: splitCsv(user.interests),
           isHosting: user.isHosting,
-          isBlockedByMe: block?.blockerId === req.user!.id,
+          isBlockedByMe,
           eventsJoinedCount: user._count.eventRsvps,
           comingUpEvent: safeCurrentEvent
         }

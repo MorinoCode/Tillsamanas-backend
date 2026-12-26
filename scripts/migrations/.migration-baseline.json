@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-04T23:22:19.174Z",
+  "generatedAt": "2026-12-24T16:03:40.278Z",
   "note": "Applied migrations at the phase-3 baseline. A recorded checksum must never change; a new migration needs the destructive gate. Regenerate additively and only as a reviewed change.",
   "migrations": [
     {
@@ -63,6 +63,10 @@
       "sha256": "87b09d693e3a15285a4742b0953b4f1ab80edb8f0dba18042cfd27e786248f42"
     },
     {
+      "name": "20261210230000_member_session_caps",
+      "sha256": "f7c0222c9067b7490ae274847fc8d6916b80d2e6b6bc54a02df004c2be508020"
+    },
+    {
       "name": "20261215090000_moderation_console_appeals",
       "sha256": "2cbd0ac7d054656876c41248b4cd2a9b46b4d83bea95ea6d03708aa748a51abb"
     },
@@ -85,6 +89,30 @@
     {
       "name": "20261218090000_retention_indexes",
       "sha256": "dc4581de5b4181740d76b4bbdd0be38305245f8b9535a4ace89e53cf08055c43"
+    },
+    {
+      "name": "20261219090000_account_security_identity",
+      "sha256": "2ef6244ac4c7640b979c790a3162452ccfa4ff1f9b0ee4c11a637f683e34cf41"
+    },
+    {
+      "name": "20261219100000_security_audit_created_at_index",
+      "sha256": "be6a4a952fb9a361c9dd78690a654adf05598f03af987979bba5beaa100333cf"
+    },
+    {
+      "name": "20261220100000_email_bounce_events",
+      "sha256": "961f4cabdbcb81723c136785027574c97cfc1a064058e279b80ac6543e5f8035"
+    },
+    {
+      "name": "20261221100000_refresh_rotation_grace",
+      "sha256": "9801aa5eb638c44711f5c4a64bfc95d252112368373bd9fa61e745bb8027580f"
+    },
+    {
+      "name": "20261227120000_member_mfa",
+      "sha256": "cb896f0b8b7598d8329f4c0197e52dd9baa07b38ad2f0c2588d9ac8360a7764e"
+    },
+    {
+      "name": "20261228120000_attendance_history",
+      "sha256": "1cbdd656d03528988857adc22e9dc14f3a1c5bb234e93c2d8d698f6cf0a819a5"
     }
   ]
 }

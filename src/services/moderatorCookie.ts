@@ -74,22 +74,31 @@ export function clearModeratorCookie(res: Response): void {
 }
 
 /**
- * The cookie is sent automatically, so an authenticated mutation must also come
- * from this console (matching Origin/Host) with the explicit fetch marker.
- * Safe reads do not need the marker. Bearer requests never rely on this check.
+ * The cookie is sent automatically. SameSite=Strict is site-scoped, and cookie
+ * mode requires the public web origin to be same-site with the API, so safe
+ * reads also need an explicit same-origin browser check (otherwise script on
+ * the web origin could read moderation responses with credentialed CORS).
+ * Mutations additionally require the console's explicit fetch marker. Bearer
+ * requests never rely on this check.
  */
 export function moderatorCookieRequestAllowed(req: Request): boolean {
+  const origin = String(req.headers.origin || '');
+  const host = String(req.headers.host || '');
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin') return false;
+
+  if (origin) {
+    if (!host) return false;
+    try {
+      if (new URL(origin).host.toLowerCase() !== host.toLowerCase()) return false;
+    } catch {
+      return false;
+    }
+  }
+
   const method = String(req.method || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
 
-  const origin = String(req.headers.origin || '');
-  const host = String(req.headers.host || '');
   const requestedWith = String(req.headers['x-requested-with'] || '').toLowerCase();
-  if (!origin || !host || requestedWith !== 'fetch') return false;
-
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
+  return Boolean(origin) && requestedWith === 'fetch';
 }

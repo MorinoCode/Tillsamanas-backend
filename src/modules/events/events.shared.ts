@@ -1,5 +1,7 @@
 import { prisma } from '../../db/prisma';
+import { findCity } from '../../data/cities';
 import { containsPrivateVenue } from '../../utils/privateLocation';
+import { isOfficialHostEmail } from '../../utils/officialHost';
 import {
   canSeePrivateEventDetails,
   publicEventCopy,
@@ -39,6 +41,10 @@ type EventRow = {
   privateVenue: string | null;
   privateVenueHistory: string[];
   privateDetails: string | null;
+  swishNumber?: string | null;
+  swishRecipient?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   host: { name: string; avatarUrl: string; isVerified: boolean; deletedAt: Date | null };
   _count?: { attendees: number };
 };
@@ -46,6 +52,13 @@ type EventRow = {
 export function cardOf(event: EventRow, attendeeCount: number, viewer: EventViewer = {}) {
   const canSeePrivate = canSeePrivateEventDetails(viewer);
   const publicCopy = publicEventCopy(event, canSeePrivate);
+  const cityCoords = findCity(event.city);
+  const hasPrivateLocation = Boolean(
+    event.privateVenue || (event.privateVenueHistory && event.privateVenueHistory.length > 0)
+  );
+  // Never expose custom event coordinates to guests/unapproved viewers when the
+  // event carries a private venue; fall back to the approximate city centre.
+  const exposeExactCoords = canSeePrivate || !hasPrivateLocation;
   return {
     id: event.id,
     title: publicCopy.title,
@@ -56,6 +69,8 @@ export function cardOf(event: EventRow, attendeeCount: number, viewer: EventView
     city: event.city,
     venue: publicCopy.venue,
     publicArea: publicCopy.publicArea,
+    latitude: (exposeExactCoords ? event.latitude : null) ?? cityCoords?.latitude ?? null,
+    longitude: (exposeExactCoords ? event.longitude : null) ?? cityCoords?.longitude ?? null,
     joinPolicy: event.joinPolicy,
     priceSEK: event.priceSEK,
     isFree: event.isFree,
@@ -77,6 +92,12 @@ export function cardOf(event: EventRow, attendeeCount: number, viewer: EventView
       ? {
           privateVenue: event.privateVenue,
           privateDetails: event.privateDetails,
+          ...(event.priceSEK > 0 && event.swishNumber
+            ? {
+                swishNumber: event.swishNumber,
+                swishRecipient: event.swishRecipient ?? null,
+              }
+            : {}),
         }
       : {}),
   };
@@ -138,10 +159,26 @@ export function isHostEligible(host: {
   );
 }
 
+/** Category reserved for events the Tillsamanas team hosts itself. */
+export const EXCLUSIVE_EVENT_CATEGORY = 'EXCLUSIVE';
+
+/** Response body when a host outside OFFICIAL_HOST_DOMAINS tries to use it. */
+export const EXCLUSIVE_CATEGORY_DENIED = {
+  success: false,
+  code: 'EXCLUSIVE_CATEGORY_RESERVED',
+  message: 'The exclusive category is reserved for Tillsamanas events.',
+} as const;
+
+/** Official platform accounts alone may publish in the exclusive category. */
+export function canHostExclusive(host: { email: string | null }): boolean {
+  return isOfficialHostEmail(host.email);
+}
+
 export async function loadHost(userId: string) {
   return prisma.user.findUnique({
     where: { id: userId },
     select: {
+      email: true,
       isVerified: true,
       canHostOverride: true,
       isDemo: true,

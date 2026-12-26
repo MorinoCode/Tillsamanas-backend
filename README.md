@@ -118,6 +118,15 @@ the request row is durable, idempotent while PENDING, and alerts
 `REPORT_NOTIFICATION_EMAIL`. Approval is still an operational action: set
 `User.canHostOverride = true` after review.
 
+Events in the reserved `EXCLUSIVE` category (shown as «ویژهٔ تیل‌ساماناس» /
+Tillsamanas Exclusive / Tillsamanas exclusive) are the platform's own. Only
+verified host accounts whose email domain is listed in `OFFICIAL_HOST_DOMAINS`
+(default `tillsamanas.se`) can create events in it or move an existing event
+into it; every other host gets `403 EXCLUSIVE_CATEGORY_RESERVED`. Self-profile
+responses expose the derived `canHostExclusive` flag so the web create form only
+offers the category to official accounts. An event already in `EXCLUSIVE` keeps
+its category when edited by its host. Category codes are stored uppercase.
+
 Account deletion is deliberately not a hard delete. The user row becomes an
 anonymous tombstone, upcoming hosted events are cancelled and attendees are
 notified, past events keep the “former member” host, own messages are removed
@@ -155,6 +164,7 @@ Copy `.env.example` and set:
 | `CORS_ORIGIN` | yes | Exact web origin(s), comma separated; `*` is rejected. |
 | `PUBLIC_WEB_URL` | yes | Public **https** web origin used in email links. |
 | `PUBLIC_API_URL` | yes | Public **https** API origin (including `/api/v1`) used in ICS and reminder links. |
+| `INDEXNOW_KEY` | no | IndexNow key (8–128 characters from `a-z`, `A-Z`, `0-9`, `-`) for instant indexing on event create/update. Set the same value on the web app so `/<key>.txt` serves the key file. Empty disables submissions. |
 | `MAIL_TRANSPORT` | yes | `http` in production; `log`/`file` are dev/test only and blocked when `NODE_ENV=production`. |
 | `MAIL_PROVIDER` | no | `generic`, `resend` or `postmark`; Resend/Postmark derive their endpoint. |
 | `MAIL_API_URL`, `MAIL_API_KEY` | yes (http) | Provider JSON endpoint + key. SPF/DKIM/DMARC are configured on the sending domain. |
@@ -167,6 +177,7 @@ Copy `.env.example` and set:
 | `SENTRY_DSN` | required in production | Sentry error tracking for 5xx/unhandled/background errors. Request bodies, headers, cookies, query strings, breadcrumbs and exception messages are scrubbed. Leave empty locally. |
 | `POSTGRES_BIND_IP`, `REDIS_BIND_IP` | compose | Loopback (`127.0.0.1`) by default. Override only to a private, firewalled interface; never a public/`0.0.0.0` bind. |
 | `REPORT_NOTIFICATION_EMAIL` | production | Safety queue alert recipient; without it reports are stored but nobody is emailed. |
+| `OFFICIAL_HOST_DOMAINS` | no | Comma-separated email domains whose verified host accounts may publish events in the reserved Tillsamanas-exclusive category. Default `tillsamanas.se`; matching uses the exact domain after the last `@`, so subdomains and lookalikes never match. A leading `@` is ignored. |
 | `EMAIL_WORKER` | no | Default `on`; sends the outbox and scans the 24-hour reminder window every 30s. Dedupe keys are safe across replicas. |
 | `WEB_SITE_URL`, `WEB_API_URL`, `WEB_API_ORIGIN`, `WEB_SENTRY_DSN`, `WEB_SENTRY_ENVIRONMENT`, `WEB_SENTRY_RELEASE` | compose | Build args of the web image; rebuild the image when they change. `WEB_SENTRY_DSN` empty disables browser error tracking; a DSN is also passed at runtime so the CSP allows its exact origin. |
 
@@ -174,14 +185,14 @@ Run `docker compose up --build -d` to start `web`, `lb`, `backend` (2 replicas),
 `postgres` and `redis`. Only nginx publishes a public port; Postgres and Redis
 are loopback-bound by default (override only to a private, firewalled
 interface), and the backend is `expose`-only, so the database cannot bypass
-moderator MFA or the allowlist.
+moderator sessions or the allowlist.
 The `migrate` service applies migrations first. Compose
 passes `PUBLIC_WEB_URL`, `PUBLIC_API_URL`, `MAIL_PROVIDER`,
 `MAIL_WEBHOOK_SECRET`, `REPORT_NOTIFICATION_EMAIL`, `EMAIL_WORKER`,
 `EMAIL_PREFERENCES_SECRET`, `EMAIL_COMPLAINT_RATE_ALERT`,
 `OPS_ALERT_WEBHOOK_URL`, `METRICS_TOKEN`, `MODERATOR_JWT_SECRET`,
-`MODERATOR_MFA_KEY`, `MEMBER_MFA_KEY`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`,
-`WEBAUTHN_RP_NAME`, `MODERATION_IP_ALLOWLIST`,
+`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `WEBAUTHN_RP_NAME`, `ANDROID_CERT_SHA256`
+(web and backend), `APPLE_TEAM_ID` (web), `MODERATION_IP_ALLOWLIST`, `INDEXNOW_KEY`,
 `MODERATION_TRUSTED_PROXY_IPS` and the moderator session/TTL/retention settings
 explicitly; a missing or non-https public origin, a missing provider key, or a
 missing moderator/operator configuration refuses to boot instead of sending
@@ -196,6 +207,15 @@ Run the same checks locally: `npm run lint`, `npm run typecheck`,
 `npm run authorization:check`. Integration suites
 (`test:regression`, `test:e2e:security`) still need real Postgres/Redis and stay
 out of the fast pull-request gate.
+
+A separate `.github/workflows/dependency-security.yml` workflow runs on every
+pull request, merge-queue check, push to `main`, daily schedule and manual
+dispatch. It installs the lockfile with `npm ci --ignore-scripts --no-audit
+--no-fund`, fails on any `npm audit --audit-level=low` advisory, runs
+OSV-Scanner v2.8.1 against `package-lock.json`, and on pull requests in public
+repositories runs GitHub dependency review; any finding fails the
+`Dependency audit and OSV scan` check. Keep that check required in branch
+protection and require branches to be up to date or use a merge queue.
 
 Frequent (15-minute) encrypted backups, the automated monthly restore drill,
 stale-backup/drill alerts and the sensitive-data integrity checks are documented
@@ -279,44 +299,37 @@ reason, stores a durable moderation row and queues an alert when
 Socket.IO `event_notification` and `event_changed`. `POST /webhooks/email` accepts generic, Postmark, Resend or SendGrid bounce/complaint shapes when
 `MAIL_WEBHOOK_SECRET` is configured.
 
-### Member two-factor authentication
+### Member authentication and WebAuthn origins
 
-Members enroll TOTP plus ten one-time recovery codes; after that they may also
-register a passkey (WebAuthn) as an alternative second factor. `POST /auth/login` still checks the password first, but a confirmed
-factor returns only `{ mfaRequired, challengeId, expiresAt, methods, passkey? }`
-with no token, refresh cookie or member object; the session is created only by
-`POST /auth/mfa/verify` (TOTP/recovery) or `POST /auth/mfa/passkey/verify`
-(passkey). Challenges expire after five minutes, are single-use, lock after five
-wrong attempts, and the accepted TOTP step is recorded so a captured code cannot
-be replayed. Recovery codes are hashed and removed on use.
+Member login is password-only. Member MFA and passkey endpoints were removed on
+2026-12-26, so no `/auth/mfa*` route is mounted and no passkey verification call
+site exists at present.
 
-Enrollment lives under `GET /auth/mfa`, `POST /auth/mfa/totp/start`,
-`POST /auth/mfa/totp/confirm`, `POST /auth/mfa/passkey/options`,
-`POST /auth/mfa/passkey` and `POST /auth/mfa/disable`; passkey registration
-requires a confirmed authenticator, and disable requires the password plus a
-live authenticator or recovery code. TOTP secrets are AES-GCM
-encrypted with `MEMBER_MFA_KEY` (fallback: `MODERATOR_MFA_KEY`). Passkeys verify
-against `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN` (defaults: the hostname and origin
-of `PUBLIC_WEB_URL`), so both must name the real website in a split deployment.
-`npm run test:e2e:security` applies every migration to a disposable PostgreSQL
-and drives these flows over HTTP, including a real WebAuthn registration and
-assertion verified by `@simplewebauthn/server`.
+The WebAuthn origin configuration remains in `config.webauthn`: `WEBAUTHN_RP_ID`,
+`WEBAUTHN_ORIGIN` and `WEBAUTHN_RP_NAME` define the relying party (defaults from
+`PUBLIC_WEB_URL`), and `expectedOrigins` is the deduplicated list of the web
+origin plus every Android WebView origin
+`android:apk-key-hash:<base64url(SHA-256 signing certificate)>` derived from the
+comma-separated colon-hex fingerprints in `ANDROID_CERT_SHA256` (the same value
+`assetlinks.json` uses). `src/services/webauthnOrigins.ts` owns that derivation
+and a malformed fingerprint refuses boot. Unit tests verify the origin list with
+the real `@simplewebauthn/server` verifier and a software authenticator; when
+passkey routes return, both registration and assertion verification must pass
+`config.webauthn.expectedOrigins` as `expectedOrigin`.
 
 ### Moderator operations
 
 Moderation is a separate principal, not a member role. `POST /moderation/auth/login`
-checks the password and returns only a five-minute MFA challenge; a valid TOTP or
-one-time recovery code at `/moderation/auth/mfa` creates a server-side
-`ModeratorSession` and a short-lived JWT bound to it. Every route is also gated
-by `MODERATION_IP_ALLOWLIST` (mandatory in production). Enrollment is operator
-only (`npm run moderator:create`, with `MODERATOR_ROTATE_MFA=1` to rotate); a
-password alone cannot replace the factor. TOTP secrets are AES-GCM encrypted
-with `MODERATOR_MFA_KEY`; recovery codes are one-way hashes. Sessions have idle
-and absolute TTLs, record IP/device, and can be listed or revoked immediately.
+checks the password and creates a server-side `ModeratorSession` plus a
+short-lived JWT bound to it (the token is returned to API clients and set as an
+HttpOnly cookie for the browser console). Every route is also gated by
+`MODERATION_IP_ALLOWLIST` (mandatory in production). Operator accounts are
+created or rotated with `npm run moderator:create`. Sessions have idle and
+absolute TTLs, record IP/device, and can be listed or revoked immediately.
 Suspend/unsuspend, hide/restore, report decisions and host-review/appeal
-decisions require a fresh password + code (`REAUTH_REQUIRED` otherwise).
-`ModeratorAuthEvent` records password, MFA, re-auth, new-IP and session events
-with a bounded `MODERATOR_AUTH_EVENT_RETENTION_DAYS` retention. The queue
+decisions require a fresh password re-entry (`REAUTH_REQUIRED` otherwise).
+`ModeratorAuthEvent` records password, re-auth, new-IP and session events with a
+bounded `MODERATOR_AUTH_EVENT_RETENTION_DAYS` retention. The queue
 supports list/read/resolve/dismiss, host-review approve/reject, event and message
 hide/restore, user suspend/unsuspend, an append-only `ModerationAction` audit
 with the acting moderator, and `/stats` for the 24-hour first-response SLA.
@@ -339,8 +352,8 @@ keyset cursor, so 200 pending reports never hide the newest item or the overdue
 one. Evidence is excluded from both the list and the report detail: reading it
 is `GET /moderation/reports/:id/evidence`, and **every** view writes an
 `EVIDENCE_VIEWED` action naming the moderator. `ModeratorAuthEvent` records
-successful and failed sign-ins independently of MFA, so enabling a second factor
-later does not lose the identity trail.
+successful and failed sign-ins, re-auth attempts, new-IP events and session
+revocations.
 
 Resolve and dismiss notify the reporter (in-app plus a generic email) without
 naming the action taken or any other member. A suspension queues a transactional

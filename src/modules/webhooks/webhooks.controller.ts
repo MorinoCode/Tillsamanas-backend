@@ -1,4 +1,4 @@
-import { Request, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../../config';
@@ -75,73 +75,69 @@ function sameSecret(provided: string, expected: string): boolean {
  * configured, and the secret is compared in constant time.
  */
 export const WebhooksController = {
-  async email(req: Request, res: Response) {
-    if (!config.mail.webhookSecret) {
-      return res.status(503).json({ success: false, message: 'Email webhooks are not configured' });
-    }
-    const provided = req.get('x-webhook-secret') ?? '';
-    if (!sameSecret(provided, config.mail.webhookSecret)) {
-      return res.status(401).json({ success: false, message: 'Invalid webhook secret' });
-    }
+  async email(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!config.mail.webhookSecret) {
+        return res.status(503).json({ success: false, message: 'Email webhooks are not configured' });
+      }
+      const provided = req.get('x-webhook-secret') ?? '';
+      if (!sameSecret(provided, config.mail.webhookSecret)) {
+        return res.status(401).json({ success: false, message: 'Invalid webhook secret' });
+      }
 
-    const event = normalizeEvent(req.body);
-    if (!event || !event.email) {
-      // A delivery receipt we do not act on is not an error.
-      if (req.body?.type || req.body?.event || req.body?.RecordType) {
+      const event = normalizeEvent(req.body);
+      if (!event || !event.email) {
+        // A delivery receipt we do not act on is not an error.
+        if (req.body?.type || req.body?.event || req.body?.RecordType) {
+          return res.status(200).json({ success: true });
+        }
+        return res.status(400).json({ success: false, message: 'Invalid webhook payload' });
+      }
+
+      if (event.type === 'delivered') {
         return res.status(200).json({ success: true });
       }
-      return res.status(400).json({ success: false, message: 'Invalid webhook payload' });
-    }
 
-    if (event.type === 'delivered') {
-      return res.status(200).json({ success: true });
-    }
+      await prisma.emailSuppression.upsert({
+        where: { email: event.email },
+        create: {
+          email: event.email,
+          type: event.type,
+          reason: event.reason || event.type,
+        },
+        update: { type: event.type, reason: event.reason || event.type },
+      });
 
-    await prisma.emailSuppression.upsert({
-      where: { email: event.email },
-      create: {
-        email: event.email,
-        type: event.type,
-        reason: event.reason || event.type,
-      },
-      // A bounce that later becomes a complaint must count as a complaint, so
-      // the type is always overwritten rather than only on insert.
-      update: { type: event.type, reason: event.reason || event.type },
-    });
-
-    // The suppression row is state; the rate needs an event. A second event
-    // from the same address counts, a provider retry with the same event id
-    // does not. Bounce and complaint have separate append-only logs so one
-    // signal can never hide the other.
-    try {
-      if (event.type === 'bounce') {
-        await prisma.emailBounce.create({
-          data: {
-            email: event.email,
-            reason: event.reason || event.type,
-            providerEventId: event.eventId ?? null,
-          },
-        });
-      } else {
-        await prisma.emailComplaint.create({
-          data: {
-            email: event.email,
-            reason: event.reason || event.type,
-            providerEventId: event.eventId ?? null,
-          },
-        });
+      try {
+        if (event.type === 'bounce') {
+          await prisma.emailBounce.create({
+            data: {
+              email: event.email,
+              reason: event.reason || event.type,
+              providerEventId: event.eventId ?? null,
+            },
+          });
+        } else {
+          await prisma.emailComplaint.create({
+            data: {
+              email: event.email,
+              reason: event.reason || event.type,
+              providerEventId: event.eventId ?? null,
+            },
+          });
+        }
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
       }
-    } catch (err: any) {
-      if (err?.code !== 'P2002') throw err;
+
+      await alertOps(
+        `Email ${event.type} suppressed an address`,
+        `${event.email} was suppressed after a ${event.type}: ${event.reason || event.type}`
+      );
+
+      return res.status(200).json({ success: true });
+    } catch (err) {
+      next(err);
     }
-
-    // Suppression is a safety signal, not only a database row: a new bounce or
-    // complaint may mean the provider/domain configuration is broken.
-    await alertOps(
-      `Email ${event.type} suppressed an address`,
-      `${event.email} was suppressed after a ${event.type}: ${event.reason || event.type}`
-    );
-
-    return res.status(200).json({ success: true });
   },
 };

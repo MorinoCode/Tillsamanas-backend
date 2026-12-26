@@ -17,7 +17,9 @@
  *
  * Rules: DROP TABLE, TRUNCATE, DROP COLUMN, RENAME (table or column), column
  * type change, ALTER COLUMN ... SET NOT NULL, and ADD COLUMN ... NOT NULL
- * without a DEFAULT. A non-concurrent CREATE INDEX is a warning: Prisma runs
+ * without a DEFAULT. PostgreSQL's short forms that omit the optional COLUMN
+ * keyword are matched too. CREATE FUNCTION / CREATE PROCEDURE fail closed
+ * because a PL/pgSQL body can run arbitrary DDL. A non-concurrent CREATE INDEX is a warning: Prisma runs
  * migrations inside a transaction, so CONCURRENTLY cannot be used there;
  * large-table index builds need a separate, planned operation.
  *
@@ -178,17 +180,36 @@ const ERROR_RULES = [
   { rule: 'drop-schema', pattern: /\bDROP\s+SCHEMA\b/i },
   { rule: 'drop-owned', pattern: /\bDROP\s+OWNED\b/i },
   { rule: 'truncate', pattern: /\bTRUNCATE\b/i },
-  // A DO block can run arbitrary DDL; fail closed rather than parse PL/pgSQL.
+  // A DO block or a function body can run arbitrary DDL; fail closed rather
+  // than parse PL/pgSQL.
   { rule: 'do-block', pattern: /^\s*DO\b/i },
-  { rule: 'drop-column', pattern: /\bDROP\s+COLUMN\b/i },
-  { rule: 'rename', pattern: /\bRENAME\s+(?:TO|COLUMN)\b/i },
+  {
+    rule: 'create-function',
+    pattern: /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b/i
+  },
+  // ALTER TABLE ... DROP [COLUMN] name; exclude non-column DROPs.
+  {
+    rule: 'drop-column',
+    pattern:
+      /\bALTER\s+TABLE\b[\s\S]*?\bDROP\s+(?!CONSTRAINT\b|EXPRESSION\b|IDENTITY\b|DEFAULT\b|NOT\b|OIDS\b)(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?:""|[A-Za-z_][A-Za-z0-9_$]*)/i
+  },
+  // RENAME TO, RENAME COLUMN x TO and the short RENAME x TO; exclude constraints.
+  {
+    rule: 'rename',
+    pattern:
+      /\bRENAME\s+(?!CONSTRAINT\b)(?:(?:COLUMN\s+)?(?:""|[A-Za-z_][A-Za-z0-9_$]*)\s+)?TO\b/i
+  },
+  // ALTER [COLUMN] name [SET DATA] TYPE ... (COLUMN keyword is optional).
   {
     rule: 'type-change',
-    pattern: /\bALTER\s+COLUMN\b[\s\S]*?\b(?:SET\s+DATA\s+)?TYPE\b/i
+    pattern:
+      /\bALTER\s+(?!TABLE\b)(?:COLUMN\s+)?(?:""|[A-Za-z_][A-Za-z0-9_$]*)\s+(?:SET\s+DATA\s+)?TYPE\b/i
   },
+  // ALTER [COLUMN] name SET NOT NULL (COLUMN keyword is optional).
   {
     rule: 'set-not-null',
-    pattern: /\bALTER\s+COLUMN\b[\s\S]*?\bSET\s+NOT\s+NULL\b/i
+    pattern:
+      /\bALTER\s+(?:COLUMN\s+)?(?:""|[A-Za-z_][A-Za-z0-9_$]*)\s+SET\s+NOT\s+NULL\b/i
   }
 ];
 
@@ -204,9 +225,14 @@ function addColumnClause(statement, start) {
   return statement.slice(start);
 }
 
-/** True when any ADD COLUMN clause is NOT NULL without its own DEFAULT. */
+/**
+ * True when any ADD [COLUMN] clause is NOT NULL without its own DEFAULT.
+ * Table constraints (ADD CONSTRAINT / CHECK / UNIQUE / PRIMARY KEY / FOREIGN
+ * KEY / EXCLUDE) are not column additions and are skipped.
+ */
 function hasUnsafeAddColumn(statement) {
-  const pattern = /\bADD\s+COLUMN\b/gi;
+  const pattern =
+    /\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!CONSTRAINT\b|CHECK\b|UNIQUE\b|PRIMARY\b|FOREIGN\b|EXCLUDE\b)(?:""|[A-Za-z_][A-Za-z0-9_$]*)/gi;
   let match;
   while ((match = pattern.exec(statement))) {
     const clause = addColumnClause(statement, match.index);

@@ -6,13 +6,23 @@ import { clearPendingEventReminders } from '../../services/emailOutbox';
 import { cancelEventAndNotify } from '../../services/eventLifecycle';
 import type { EventChange } from '../../services/emailTemplates';
 import { notifyEventAttendees } from '../../services/notifications';
+import {
+  eventPageUrls,
+  indexNowEventUrls,
+  isPublicEvent,
+  pingIndexNow,
+} from '../../services/indexNow';
 import { recordAuthUnauthorized } from '../../services/authMetrics';
+import { lockLiveUser } from '../../services/userLocks';
 import { createEventSchema, updateEventSchema } from './events.schemas';
 import {
+  EXCLUSIVE_CATEGORY_DENIED,
+  EXCLUSIVE_EVENT_CATEGORY,
   EventCancelledError,
   EventCapacityError,
   EventHiddenError,
   EventMissingError,
+  canHostExclusive,
   cardOf,
   isHostEligible,
   loadHost,
@@ -38,6 +48,9 @@ export const writeHandlers = {
       }
 
       const body = createEventSchema.parse(req.body);
+      if (body.category === EXCLUSIVE_EVENT_CATEGORY && !canHostExclusive(host)) {
+        return res.status(403).json(EXCLUSIVE_CATEGORY_DENIED);
+      }
       if (
         publicCopyLeaks(
           {
@@ -57,16 +70,60 @@ export const writeHandlers = {
       }
       const isFree = body.priceSEK === 0;
 
-      const event = await prisma.event.create({
-        data: {
-          ...body,
-          isFree,
-          hostId,
-          attendees: { create: { userId: hostId, status: 'APPROVED' } },
-        },
+      // Erasure takes the same per-user advisory lock before cancelling hosted
+      // events and tombstoning the account. A create that wins the lock first
+      // is cancelled by erasure's post-commit rescan; one that loses finds the
+      // tombstone here and writes nothing.
+      const event = await prisma.$transaction(async (tx) => {
+        if (!(await lockLiveUser(tx, hostId))) return null;
+        return tx.event.create({
+          data: {
+            ...body,
+            isFree,
+            hostId,
+            attendees: { create: { userId: hostId, status: 'APPROVED' } },
+          },
+        });
       });
+      if (!event) {
+        recordAuthUnauthorized();
+        return res.status(401).json({ success: false, message: 'Account not available' });
+      }
       // A newly created gathering must be visible to guests right away.
       await invalidatePublicCache();
+      // Tell IndexNow (Bing, Yandex) about the new public page; best effort.
+      void pingIndexNow(indexNowEventUrls(event));
+      // Best-effort notify non-blocked followers of this host about new public/approval gatherings.
+      if (
+        !event.isDemo &&
+        event.joinPolicy !== 'INVITE_ONLY' &&
+        typeof prisma.hostFollow?.findMany === 'function'
+      ) {
+        void Promise.resolve(
+          prisma.hostFollow.findMany({
+            where: {
+              hostId,
+              follower: {
+                deletedAt: null,
+                blocksMade: { none: { blockedId: hostId } },
+                blocksReceived: { none: { blockerId: hostId } },
+              },
+            },
+            select: { followerId: true },
+          })
+        )
+          .then(async (followers) => {
+            if (!Array.isArray(followers) || followers.length === 0) return;
+            await prisma.notification.createMany({
+              data: followers.map((f) => ({
+                userId: f.followerId,
+                type: 'HOST_NEW_EVENT',
+                data: JSON.stringify({ eventId: event.id, eventTitle: event.title }),
+              })),
+            });
+          })
+          .catch(() => {});
+      }
 
       return res.status(201).json({
         success: true,
@@ -115,6 +172,18 @@ export const writeHandlers = {
         Math.floor(a.getTime() / 60_000) === Math.floor(b.getTime() / 60_000);
 
       const body = updateEventSchema.parse(req.body);
+      // Only official platform accounts may move an event into the exclusive
+      // category. An event already there keeps it, so a later edit or an
+      // allowlist change never locks the host out of saving other fields.
+      if (
+        body.category === EXCLUSIVE_EVENT_CATEGORY &&
+        existing.category !== EXCLUSIVE_EVENT_CATEGORY
+      ) {
+        const host = await loadHost(hostId);
+        if (!host || !canHostExclusive(host)) {
+          return res.status(403).json(EXCLUSIVE_CATEGORY_DENIED);
+        }
+      }
       const nextPrivateVenue =
         body.privateVenue !== undefined ? body.privateVenue : existing.privateVenue;
       if (
@@ -265,6 +334,10 @@ export const writeHandlers = {
               ...(body.privateVenue !== undefined ? { privateVenue: body.privateVenue || null } : {}),
               ...(privateVenueHistory ? { privateVenueHistory } : {}),
               ...(body.privateDetails !== undefined ? { privateDetails: body.privateDetails || null } : {}),
+              ...(body.swishNumber !== undefined ? { swishNumber: body.swishNumber || null } : {}),
+              ...(body.swishRecipient !== undefined ? { swishRecipient: body.swishRecipient || null } : {}),
+              ...(body.latitude !== undefined ? { latitude: body.latitude } : {}),
+              ...(body.longitude !== undefined ? { longitude: body.longitude } : {}),
               ...(body.joinPolicy !== undefined ? { joinPolicy: body.joinPolicy } : {}),
             },
             include: {
@@ -298,6 +371,8 @@ export const writeHandlers = {
       }
       // Title, venue, time and capacity all appear in the public feed.
       await invalidatePublicCache();
+      // Edited pages are re-crawled sooner when IndexNow is configured.
+      void pingIndexNow(indexNowEventUrls(updated));
 
       let notificationWarning = false;
       if (materialChanges.length > 0) {
@@ -407,6 +482,10 @@ export const writeHandlers = {
             cancelledReason: result.event.cancelledReason,
           },
         });
+      }
+      // The page stays online in its cancelled state; ask for a fresh crawl.
+      if (isPublicEvent(result.event)) {
+        void pingIndexNow(eventPageUrls(result.event.id));
       }
 
       return res.status(200).json({

@@ -295,6 +295,84 @@ describe('invites', () => {
     expect((await request(app).patch('/api/v1/invites/i1/accept').set(authHeader(token))).status).toBe(409);
   });
 
+  it('stops a block that commits after the invite precheck in either flow', async () => {
+    const senderToken = loginAs();
+    prismaMock.user.findUnique.mockResolvedValue(user({ id: 'u2', email: 'u2@example.test' }));
+    prismaMock.invite.findFirst.mockResolvedValue(null);
+    prismaMock.block.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'b1' });
+    const send = await request(app)
+      .post('/api/v1/invites')
+      .set(authHeader(senderToken))
+      .send({ recipientId: 'u2', type: 'PLAN', planType: 'Fika' });
+    expect(send.status).toBe(403);
+    expect(send.body.code).toBe('RECIPIENT_BLOCKED');
+    expect(prismaMock.invite.create).not.toHaveBeenCalled();
+
+    const recipientToken = loginAs('u2');
+    prismaMock.invite.findUnique.mockResolvedValue(invite({ recipientId: 'u2' }));
+    prismaMock.block.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'b1' });
+    const accept = await request(app)
+      .patch('/api/v1/invites/i1/accept')
+      .set(authHeader(recipientToken));
+    expect(accept.status).toBe(403);
+    expect(accept.body.code).toBe('INVITATION_BLOCKED');
+    expect(prismaMock.chatConversation.upsert).not.toHaveBeenCalled();
+
+    prismaMock.invite.findUnique.mockResolvedValue(
+      invite({
+        recipientId: 'u2',
+        type: 'EVENT',
+        eventId: 'e1',
+        event: event({ hostId: 'u1', joinPolicy: 'OPEN' }),
+      })
+    );
+    prismaMock.block.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'b1' });
+    const acceptEvent = await request(app)
+      .patch('/api/v1/invites/i1/accept')
+      .set(authHeader(recipientToken));
+    expect(acceptEvent.status).toBe(403);
+    expect(acceptEvent.body.code).toBe('EVENT_BLOCKED_ATTENDEE');
+    expect(prismaMock.invite.updateMany).not.toHaveBeenCalled();
+
+    prismaMock.invite.findUnique.mockResolvedValue(
+      invite({
+        recipientId: 'u2',
+        status: 'ACCEPTED',
+        type: 'EVENT',
+        eventId: 'e1',
+        event: event({ hostId: 'u1', joinPolicy: 'OPEN' }),
+      })
+    );
+    prismaMock.block.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'b1' });
+    const replayEvent = await request(app)
+      .patch('/api/v1/invites/i1/accept')
+      .set(authHeader(recipientToken));
+    expect(replayEvent.status).toBe(403);
+    expect(replayEvent.body.code).toBe('EVENT_BLOCKED_ATTENDEE');
+    expect(prismaMock.chatConversation.findUnique).not.toHaveBeenCalled();
+
+    prismaMock.invite.findUnique.mockResolvedValue(
+      invite({ recipientId: 'u2', status: 'ACCEPTED', type: 'PLAN', event: null })
+    );
+    prismaMock.block.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'b1' });
+    const replayPlan = await request(app)
+      .patch('/api/v1/invites/i1/accept')
+      .set(authHeader(recipientToken));
+    expect(replayPlan.status).toBe(403);
+    expect(replayPlan.body.code).toBe('INVITATION_BLOCKED');
+    expect(prismaMock.chatConversation.findUnique).not.toHaveBeenCalled();
+  });
+
   it('replays an already accepted event invitation idempotently', async () => {
     const token = loginAs('u2');
     prismaMock.invite.findUnique.mockResolvedValue(
@@ -598,6 +676,36 @@ describe('invites', () => {
     expect(prismaMock.eventAttendee.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: { status: 'APPROVED', decidedAt: expect.any(Date) },
+      })
+    );
+  });
+
+  it('re-approves a rejected attendee when the host invites them again', async () => {
+    const token = loginAs('u2');
+    prismaMock.invite.findUnique.mockResolvedValue(
+      invite({
+        senderId: 'u1',
+        recipientId: 'u2',
+        type: 'EVENT',
+        eventId: 'e1',
+        event: event({ hostId: 'u1', joinPolicy: 'APPROVAL' }),
+      })
+    );
+    prismaMock.block.findFirst.mockResolvedValue(null);
+    mockEventAcceptance({ joinPolicy: 'APPROVAL' });
+    prismaMock.eventAttendee.count.mockResolvedValue(0);
+    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'REJECTED' });
+    mockAcceptSettlement();
+
+    const res = await request(app).patch('/api/v1/invites/i1/accept').set(authHeader(token));
+    expect(res.status).toBe(200);
+    expect(prismaMock.eventAttendee.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          status: 'APPROVED',
+          decidedAt: expect.any(Date),
+          decisionReason: null,
+        },
       })
     );
   });

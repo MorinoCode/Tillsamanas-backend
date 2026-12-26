@@ -2,7 +2,6 @@
 export const CONSOLE_JS = `(function () {
   'use strict';
   var API = '/api/v1/moderation';
-  var challengeToken = '';
   var sessionEpoch = 0;
   var state = { tab: 'newest', rows: [], cursor: null, detailId: null, detailKind: null, focusHostReview: null };
   var loadSeq = 0;
@@ -115,11 +114,8 @@ export const CONSOLE_JS = `(function () {
 
   function showSignIn() {
     sessionEpoch += 1;
-    challengeToken = '';
     el('app').hidden = true;
     el('login').hidden = false;
-    el('mfa-step').hidden = true;
-    el('mfa-code').value = '';
     el('who').textContent = '';
     el('signout').hidden = true;
     el('signout').disabled = false;
@@ -299,14 +295,14 @@ export const CONSOLE_JS = `(function () {
       tr.appendChild(cell((row.user && row.user.name) || row.userId));
       tr.appendChild(cell(row.suspensionReason));
       tr.appendChild(cell(valueLabel(row.status)));
+      var actions = document.createElement('td');
       if (row.status === 'PENDING') {
-        var actions = document.createElement('td');
         actions.appendChild(button(copy('open'), function (event) {
           event.stopPropagation();
           openAppeal(row.id);
         }));
-        tr.appendChild(actions);
       }
+      tr.appendChild(actions);
       body.appendChild(tr);
     });
   }
@@ -455,10 +451,7 @@ export const CONSOLE_JS = `(function () {
 
   function completeSignIn() {
     sessionEpoch += 1;
-    challengeToken = '';
     el('password').value = '';
-    el('mfa-code').value = '';
-    el('mfa-step').hidden = true;
     el('login-status').textContent = '';
     boot();
   }
@@ -474,43 +467,11 @@ export const CONSOLE_JS = `(function () {
       headers: { 'content-type': 'application/json', accept: 'application/json', 'x-requested-with': 'fetch' },
       body: JSON.stringify({ email: email, password: password })
     }).then(function (response) {
-      return response.json().then(function (json) {
+      return response.json().then(function () {
         if (!response.ok) {
-          el('login-status').textContent = json.code === 'MFA_ENROLLMENT_REQUIRED'
-            ? copy('mfaNotEnrolled')
-            : copy('signInFailed');
+          el('login-status').textContent = copy('signInFailed');
           return;
         }
-        if (json.data.mfaRequired) {
-          challengeToken = json.data.challengeToken;
-          el('password').value = '';
-          el('mfa-step').hidden = false;
-          el('login-status').textContent = copy('enterCode');
-          el('mfa-code').focus();
-          return;
-        }
-        completeSignIn();
-      });
-    }).catch(function () {
-      el('login-status').textContent = copy('unreachable');
-    });
-  });
-
-  el('mfa-submit').addEventListener('click', function () {
-    if (!challengeToken) return;
-    var code = el('mfa-code').value.trim();
-    if (!code) { el('login-status').textContent = copy('enterCode'); return; }
-    // Clear the previous failure before the request so a retry cannot look
-    // like a failure while a slower success is still in flight.
-    el('login-status').textContent = copy('verifying');
-    apiFetch(API + '/auth/mfa', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', accept: 'application/json', 'x-requested-with': 'fetch' },
-      body: JSON.stringify({ challengeToken: challengeToken, code: code })
-    }).then(function (response) {
-      return response.json().then(function (json) {
-        if (!response.ok) { el('login-status').textContent = copy('verificationFailed'); return; }
         completeSignIn();
       });
     }).catch(function () {

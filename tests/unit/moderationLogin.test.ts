@@ -2,47 +2,41 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   findModerator: vi.fn(),
+  updateModerator: vi.fn(),
+  findFirstSession: vi.fn(),
+  transaction: vi.fn(),
+  queryRaw: vi.fn(),
   compare: vi.fn(),
-  createChallenge: vi.fn(),
-  generateChallenge: vi.fn(),
+  createSession: vi.fn(),
+  markReauth: vi.fn(),
   recordAuth: vi.fn(),
   alertSecurity: vi.fn(),
+  generateToken: vi.fn(),
 }));
 
 vi.mock('../../src/db/prisma', () => ({
   prisma: {
-    moderator: { findUnique: mocks.findModerator, updateMany: vi.fn() },
-    moderatorSession: { findFirst: vi.fn() },
+    $transaction: mocks.transaction,
+    $queryRaw: mocks.queryRaw,
+    moderator: { findUnique: mocks.findModerator },
+    moderatorSession: { findFirst: mocks.findFirstSession },
   },
 }));
 vi.mock('bcryptjs', () => ({ default: { compare: mocks.compare } }));
 vi.mock('../../src/utils/moderatorJwt', () => ({
-  MFA_CHALLENGE_TTL_SECONDS: 300,
-  generateModeratorChallenge: mocks.generateChallenge,
-  generateModeratorToken: vi.fn(),
-  verifyModeratorChallenge: vi.fn(),
+  generateModeratorToken: mocks.generateToken,
+  verifyModeratorToken: vi.fn(),
 }));
 vi.mock('../../src/services/moderatorSessions', () => ({
-  createModeratorSession: vi.fn(),
+  createModeratorSession: mocks.createSession,
   listModeratorSessions: vi.fn(),
-  markSessionReauthenticated: vi.fn(),
+  markSessionReauthenticated: mocks.markReauth,
   revokeModeratorSession: vi.fn(),
   revokeOtherModeratorSessions: vi.fn(),
 }));
 vi.mock('../../src/services/moderatorAudit', () => ({
   listModeratorAuthEvents: vi.fn(),
   recordModeratorAuthEvent: mocks.recordAuth,
-}));
-vi.mock('../../src/services/moderatorMfa', () => ({
-  decryptTotpSecret: vi.fn(),
-  matchesRecoveryCode: vi.fn(),
-  verifyTotp: vi.fn(),
-}));
-vi.mock('../../src/services/moderatorMfaChallenges', () => ({
-  consumeModeratorMfaChallenge: vi.fn(),
-  createModeratorMfaChallenge: mocks.createChallenge,
-  findUsableModeratorMfaChallenge: vi.fn(),
-  recordModeratorMfaChallengeFailure: vi.fn(),
 }));
 vi.mock('../../src/services/moderatorAlerts', () => ({
   alertModeratorSecurity: mocks.alertSecurity,
@@ -78,6 +72,7 @@ import { ModerationController } from '../../src/modules/moderation/moderation.co
 function request(body: unknown, overrides: Record<string, any> = {}) {
   return {
     body,
+    method: 'POST',
     headers: { 'user-agent': 'Operator Browser' },
     moderationIp: '203.0.113.9',
     ...overrides,
@@ -89,6 +84,7 @@ function response() {
     statusCode: 200,
     body: undefined,
     headers: {} as Record<string, string>,
+    cookie: vi.fn(),
     setHeader(name: string, value: string) {
       this.headers[name] = value;
     },
@@ -110,15 +106,32 @@ const moderator = {
   name: 'Operator',
   passwordHash: 'stored-hash',
   isActive: true,
-  mfaEnabled: true,
-  totpSecretEnc: 'encrypted-secret',
+};
+
+const moderatorSession = {
+  id: 's1',
+  idleExpiresAt: new Date('2026-12-06T13:00:00.000Z'),
+  absoluteExpiresAt: new Date('2026-12-06T20:00:00.000Z'),
 };
 
 beforeEach(() => {
   mocks.findModerator.mockResolvedValue(moderator);
+  mocks.updateModerator.mockResolvedValue({});
+  mocks.findFirstSession.mockResolvedValue(null);
+  mocks.transaction.mockImplementation(async (callback: unknown) =>
+    typeof callback === 'function'
+      ? callback({
+          $queryRaw: mocks.queryRaw,
+          moderator: { findUnique: mocks.findModerator, update: mocks.updateModerator },
+          moderatorSession: { findFirst: mocks.findFirstSession },
+        })
+      : Promise.all(callback as Promise<unknown>[])
+  );
+  mocks.queryRaw.mockResolvedValue([{ id: 'm1' }]);
   mocks.compare.mockResolvedValue(true);
-  mocks.createChallenge.mockResolvedValue('challenge-1');
-  mocks.generateChallenge.mockReturnValue('signed-challenge-token');
+  mocks.createSession.mockResolvedValue(moderatorSession);
+  mocks.generateToken.mockReturnValue('moderator-token');
+  mocks.markReauth.mockResolvedValue(new Date('2026-12-06T12:01:00.000Z'));
   mocks.recordAuth.mockResolvedValue({ id: 'event-1' });
   mocks.alertSecurity.mockResolvedValue(undefined);
 });
@@ -137,7 +150,7 @@ describe('moderation login', () => {
     mocks.findModerator.mockResolvedValue(null);
     const res = response();
     await ModerationController.login(
-      request({ email: 'NOBODY@Example.test', password: 'secret' }),
+      request({ email: 'NOBODY@Example.test', password: 'secret' }, { headers: {}, moderationIp: undefined }),
       res as any,
       vi.fn()
     );
@@ -149,6 +162,8 @@ describe('moderation login', () => {
         email: 'nobody@example.test',
         event: 'LOGIN_FAILED',
         reason: 'unknown_email',
+        ip: null,
+        userAgent: null,
       })
     );
     expect(mocks.alertSecurity).not.toHaveBeenCalled();
@@ -188,28 +203,7 @@ describe('moderation login', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('refuses a password-only login when MFA is not enrolled', async () => {
-    mocks.findModerator.mockResolvedValue({
-      ...moderator,
-      mfaEnabled: false,
-      totpSecretEnc: null,
-    });
-    const res = response();
-    await ModerationController.login(
-      request({ email: 'mod@example.test', password: 'secret' }),
-      res as any,
-      vi.fn()
-    );
-    expect(mocks.recordAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ event: 'LOGIN_FAILED', reason: 'mfa_not_enrolled' })
-    );
-    expect(mocks.alertSecurity).toHaveBeenCalled();
-    expect(res.statusCode).toBe(403);
-    expect(res.body).toMatchObject({ code: 'MFA_ENROLLMENT_REQUIRED' });
-    expect(mocks.createChallenge).not.toHaveBeenCalled();
-  });
-
-  it('issues a short-lived MFA challenge instead of a moderator token', async () => {
+  it('issues a session and bearer token directly after a correct password', async () => {
     const res = response();
     await ModerationController.login(
       request({ email: 'MOD@Example.test', password: 'secret' }),
@@ -217,25 +211,112 @@ describe('moderation login', () => {
       vi.fn()
     );
 
-    expect(mocks.findModerator).toHaveBeenCalledWith({
+    expect(mocks.findModerator).toHaveBeenNthCalledWith(1, {
       where: { email: 'mod@example.test' },
     });
-    expect(mocks.createChallenge).toHaveBeenCalledWith('m1');
-    expect(mocks.generateChallenge).toHaveBeenCalledWith('m1', 'challenge-1');
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.findFirstSession).toHaveBeenCalledWith({
+      where: { moderatorId: 'm1', ip: '203.0.113.9' },
+      select: { id: true },
+    });
+    expect(mocks.createSession).toHaveBeenCalledWith(
+      { moderatorId: 'm1', ip: '203.0.113.9', userAgent: 'Operator Browser' },
+      expect.objectContaining({ $queryRaw: mocks.queryRaw })
+    );
+    expect(mocks.updateModerator).toHaveBeenCalledWith({
+      where: { id: 'm1' },
+      data: { lastLoginAt: expect.any(Date) },
+    });
+    expect(mocks.generateToken).toHaveBeenCalledWith('m1', 's1');
     expect(mocks.recordAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ event: 'MFA_CHALLENGE_ISSUED', reason: 'password_verified' })
+      expect.objectContaining({
+        event: 'LOGIN_SUCCEEDED',
+        sessionId: 's1',
+      })
+    );
+    expect(mocks.recordAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'NEW_IP', sessionId: 's1' })
+    );
+    expect(mocks.alertSecurity).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'new_ip', moderatorId: 'm1' })
     );
     expect(res.statusCode).toBe(200);
     expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.cookie).toHaveBeenCalledWith(
+      'tills_moderator',
+      'moderator-token',
+      expect.objectContaining({ httpOnly: true, sameSite: 'strict', path: '/api/v1/moderation' })
+    );
     expect(res.body).toEqual({
       success: true,
       data: {
-        mfaRequired: true,
-        challengeToken: 'signed-challenge-token',
-        expiresInSeconds: 300,
+        token: 'moderator-token',
+        moderator: { id: 'm1', name: 'Operator', email: 'mod@example.test' },
+        session: {
+          id: 's1',
+          idleExpiresAt: '2026-12-06T13:00:00.000Z',
+          absoluteExpiresAt: '2026-12-06T20:00:00.000Z',
+        },
       },
     });
+  });
+
+  it('omits the bearer token for the same-origin browser console and skips NEW_IP for a known address', async () => {
+    mocks.findFirstSession.mockResolvedValue({ id: 'previous-session' });
+    const res = response();
+    await ModerationController.login(
+      request(
+        { email: 'mod@example.test', password: 'secret' },
+        {
+          headers: {
+            host: 'console.example.test',
+            origin: 'https://console.example.test',
+            'x-requested-with': 'fetch',
+            'user-agent': 'Operator Browser',
+          },
+        }
+      ),
+      res as any,
+      vi.fn()
+    );
+
+    expect(res.statusCode).toBe(200);
     expect(res.body.data).not.toHaveProperty('token');
+    expect(res.body.data.session.id).toBe('s1');
+    expect(res.cookie).toHaveBeenCalledTimes(1);
+    expect(mocks.recordAuth).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'NEW_IP' })
+    );
+    expect(mocks.alertSecurity).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', null],
+    ['disabled', { ...moderator, isActive: false }],
+    ['with a rotated password hash', { ...moderator, passwordHash: 'rotated-hash' }],
+  ])('rejects login when the locked credential re-read is %s', async (_label, latest) => {
+    mocks.findModerator.mockResolvedValueOnce(moderator).mockResolvedValueOnce(latest);
+    const res = response();
+    await ModerationController.login(
+      request({ email: 'mod@example.test', password: 'secret' }),
+      res as any,
+      vi.fn()
+    );
+
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.recordAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        moderatorId: 'm1',
+        event: 'LOGIN_FAILED',
+        reason: 'credential_changed',
+      })
+    );
+    expect(mocks.alertSecurity).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'failed_login', moderatorId: 'm1' })
+    );
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ success: false, message: 'Invalid moderator credentials' });
   });
 
   it('forwards an unexpected storage failure to the error handler', async () => {
@@ -249,5 +330,107 @@ describe('moderation login', () => {
     );
     expect(next).toHaveBeenCalledWith(expect.any(Error));
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe('moderation reauth', () => {
+  it('marks the session reauthenticated after a fresh password confirmation', async () => {
+    const res = response();
+    const req = request(
+      { password: 'secret' },
+      { moderator: { id: 'm1' }, moderatorSession: { id: 's1' } }
+    );
+    await ModerationController.reauth(req, res as any, vi.fn());
+
+    expect(mocks.compare).toHaveBeenCalledWith('secret', 'stored-hash');
+    expect(mocks.markReauth).toHaveBeenCalledWith('s1');
+    expect(mocks.recordAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        moderatorId: 'm1',
+        event: 'REAUTH_SUCCEEDED',
+        sessionId: 's1',
+        reason: 'password',
+      })
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body).toEqual({
+      success: true,
+      data: {
+        reauthenticatedAt: '2026-12-06T12:01:00.000Z',
+        validUntil: '2026-12-06T12:06:00.000Z',
+      },
+    });
+  });
+
+  it('audits and alerts a bad password without marking the session', async () => {
+    mocks.compare.mockResolvedValue(false);
+    const res = response();
+    await ModerationController.reauth(
+      request(
+        { password: 'wrong' },
+        {
+          moderator: { id: 'm1' },
+          moderatorSession: { id: 's1' },
+          headers: {},
+          moderationIp: undefined,
+        }
+      ),
+      res as any,
+      vi.fn()
+    );
+
+    expect(mocks.markReauth).not.toHaveBeenCalled();
+    expect(mocks.recordAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'REAUTH_FAILED',
+        reason: 'bad_password',
+        ip: null,
+        userAgent: null,
+      })
+    );
+    expect(mocks.alertSecurity).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'failed_login', ip: null, userAgent: null })
+    );
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ success: false, message: 'Re-authentication failed.' });
+  });
+
+  it.each([
+    ['missing', null],
+    ['disabled', { ...moderator, isActive: false }],
+  ])('rejects reauthentication when the moderator is %s', async (_label, current) => {
+    mocks.findModerator.mockResolvedValue(current);
+    const res = response();
+    await ModerationController.reauth(
+      request(
+        { password: 'secret' },
+        { moderator: { id: 'm1' }, moderatorSession: { id: 's1' } }
+      ),
+      res as any,
+      vi.fn()
+    );
+    expect(mocks.compare).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ success: false, message: 'Moderator account unavailable' });
+  });
+
+  it('rejects an invalid body and forwards storage failures', async () => {
+    const invalidNext = vi.fn();
+    await ModerationController.reauth(
+      request({ password: '' }, { moderator: { id: 'm1' }, moderatorSession: { id: 's1' } }),
+      response() as any,
+      invalidNext
+    );
+    expect(invalidNext).toHaveBeenCalledTimes(1);
+
+    mocks.markReauth.mockRejectedValue(new Error('database down'));
+    const next = vi.fn();
+    await ModerationController.reauth(
+      request({ password: 'secret' }, { moderator: { id: 'm1' }, moderatorSession: { id: 's1' } }),
+      response() as any,
+      next
+    );
+    expect(next).toHaveBeenCalledWith(expect.any(Error));
   });
 });

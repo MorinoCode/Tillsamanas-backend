@@ -312,7 +312,7 @@ export const reportMethods = {
       }
       if (outcome.suspended) {
         try {
-          await finishSuspension(outcome.suspended, reason);
+          await finishSuspension(outcome.suspended);
         } catch (effectError) {
           // The suspension is committed. A notice/socket failure must not skip
           // the reporter outcome below.

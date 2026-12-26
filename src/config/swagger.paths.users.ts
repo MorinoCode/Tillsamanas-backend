@@ -33,14 +33,18 @@ export const usersPaths = {
     '/users/me': {
       get: operation('Users', 'Read the caller’s full profile', {
         auth: 'member',
-        responses: { 200: json('Full profile with parsed photos/languages/interests and eventsJoinedCount.') },
+        responses: {
+          200: json(
+            'Full profile with parsed photos/languages/interests, eventsJoinedCount, and canHostExclusive (true only for hosts on OFFICIAL_HOST_DOMAINS).'
+          ),
+        },
         errors: [401, 404],
       }),
       put: operation('Users', 'Update the caller’s profile', {
         auth: 'member',
         params: [],
         body: 'UpdateProfileRequest',
-        responses: { 200: json('Updated serialized profile.') },
+        responses: { 200: json('Updated serialized profile, including canHostExclusive.') },
         errors: [400, 401],
       }),
       delete: operation('Users', 'Delete the caller’s account (anonymous tombstone)', {
@@ -57,6 +61,29 @@ export const usersPaths = {
       get: operation('Users', 'List members the caller blocked', {
         auth: 'member',
         responses: { 200: json('Blocked member summaries with blockedAt.') },
+        errors: [401],
+      }),
+    },
+
+    '/users/me/following': {
+      get: operation('Users', 'List hosts the caller follows', {
+        auth: 'member',
+        responses: { 200: json('Followed hosts and IDs.') },
+        errors: [401],
+      }),
+    },
+
+    '/users/{id}/follow': {
+      post: operation('Users', 'Follow a host for new event alerts', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 201: json('Host followed.') },
+        errors: [400, 401, 404],
+      }),
+      delete: operation('Users', 'Unfollow a host', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 200: json('Host unfollowed.') },
         errors: [401],
       }),
     },

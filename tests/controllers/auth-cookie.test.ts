@@ -430,6 +430,7 @@ describe('cookie refresh session', () => {
 
     prismaMock.authToken.updateMany.mockResolvedValueOnce({ count: 1 });
     prismaMock.authToken.findUnique.mockResolvedValue({ userId: 'u1' });
+    prismaMock.user.findUnique.mockResolvedValueOnce(user());
     const reset = await request(app)
       .post('/api/v1/auth/reset-password')
       .set('Origin', ORIGIN)

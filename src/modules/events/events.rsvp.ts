@@ -6,6 +6,11 @@ import { emitNotificationFrame } from '../../services/notificationFrames';
 import { getSocketIO } from '../chat/chat.gateway';
 import { eventHasBlockedAttendee, isBlockedPair } from './events.shared';
 import { recordAttendance } from '../../services/attendanceHistory';
+import { notifyWaitlistPromotion, promoteNextWaitlisted } from './events.waitlist';
+
+// Repeated request/withdraw cycles for the same pair collapse into one host
+// notification inside this window.
+const RSVP_NOTICE_WINDOW_MS = 60 * 60 * 1000;
 
 /** Join, leave and request-a-place behaviour. */
 export const rsvpHandlers = {
@@ -98,16 +103,19 @@ export const rsvpHandlers = {
           0,
           Math.round((event.startsAt.getTime() - Date.now()) / 60_000)
         );
+        let promoted: Awaited<ReturnType<typeof promoteNextWaitlisted>> = null;
         try {
-          await prisma.$transaction(async (tx) => {
+          const withdrawal = await prisma.$transaction(async (tx) => {
             // Serialize with host approval. The status read above is outside
-            // this lock, so a request can become APPROVED in between; the
-            // delete must still append the cancellation in that case.
+            // this lock, so a request can become APPROVED or REJECTED in
+            // between; the delete must still append the cancellation, and a
+            // host decline must stay on record instead of being withdrawn.
             await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
             const current = await tx.eventAttendee.findUnique({
               where: { eventId_userId: { eventId: id, userId } },
               select: { status: true },
             });
+            if (current?.status === 'REJECTED') return 'declined' as const;
             // A pending request is not a join, and a host leaving their own
             // event is not attendance history, so neither writes a fact.
             if (current?.status === 'APPROVED' && event.hostId !== userId) {
@@ -122,7 +130,29 @@ export const rsvpHandlers = {
             await tx.eventAttendee.delete({
               where: { eventId_userId: { eventId: id, userId } },
             });
+            // Automatically promote the earliest waitlisted guest when an
+            // approved spot opens on a capped OPEN event.
+            if (current?.status === 'APPROVED' && event.spotsLeft != null) {
+              promoted = await promoteNextWaitlisted(tx, id, event.title, {
+                hostId: event.hostId,
+                joinPolicy: event.joinPolicy,
+              });
+            }
+            return 'left' as const;
           });
+          if (withdrawal === 'declined') {
+            return res.status(409).json({
+              success: false,
+              code: 'RSVP_HOST_DECLINED',
+              message: 'This request was declined by the host',
+            });
+          }
+          // Evict the departing member's open sockets from the event group chat.
+          const io = getSocketIO();
+          if (io && typeof (io as any).in === 'function') {
+            (io as any).in(userId).socketsLeave?.(`event_chat_${id}`);
+          }
+          notifyWaitlistPromotion(promoted, id);
         } catch (err: any) {
           if (err?.code !== 'P2025') throw err;
         }
@@ -134,10 +164,29 @@ export const rsvpHandlers = {
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
           const fresh = await tx.event.findUnique({
             where: { id },
-            select: { spotsLeft: true, cancelledAt: true, hiddenAt: true, joinPolicy: true },
+            select: {
+              hostId: true,
+              spotsLeft: true,
+              cancelledAt: true,
+              hiddenAt: true,
+              joinPolicy: true,
+            },
           });
           if (!fresh || fresh.cancelledAt || fresh.hiddenAt) return 'unavailable';
           if (fresh.joinPolicy === 'INVITE_ONLY') return 'invite_only';
+          // Recheck the host block inside the lock: a block committed after the
+          // pre-transaction check must still stop this join, even when the
+          // host has no attendee row yet (its row is created with the event).
+          const hostBlocked = await tx.block.findFirst({
+            where: {
+              OR: [
+                { blockerId: userId, blockedId: fresh.hostId },
+                { blockerId: fresh.hostId, blockedId: userId },
+              ],
+            },
+            select: { blockerId: true },
+          });
+          if (hostBlocked) return 'blocked';
           const blockedAttendee = await tx.eventAttendee.findFirst({
             where: {
               eventId: id,
@@ -228,6 +277,21 @@ export const rsvpHandlers = {
             select: { title: true, hiddenAt: true, cancelledAt: true },
           });
           if (!fresh || fresh.hiddenAt || fresh.cancelledAt) return null;
+          // One notice per event and requester per hour; request/withdraw
+          // cycles return success without adding rows or socket frames.
+          const recentNotice = await tx.notification.findFirst({
+            where: {
+              userId: event.hostId,
+              type: 'EVENT_RSVP_REQUESTED',
+              createdAt: { gte: new Date(Date.now() - RSVP_NOTICE_WINDOW_MS) },
+              AND: [
+                { data: { contains: `"eventId":${JSON.stringify(id)}` } },
+                { data: { contains: `"requesterId":${JSON.stringify(userId)}` } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (recentNotice) return null;
           const notice = await tx.notification.create({
             data: {
               userId: event.hostId,
@@ -235,6 +299,7 @@ export const rsvpHandlers = {
               data: JSON.stringify({
                 eventId: id,
                 eventTitle: fresh.title,
+                requesterId: userId,
                 // `JSON.stringify` drops an undefined value, so a deleted
                 // requester stores exactly the same payload without a branch.
                 requesterName: requester?.name,

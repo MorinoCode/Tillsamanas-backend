@@ -21,6 +21,10 @@ interface EventNoticeInput {
   cancelledReason?: string | null;
 }
 
+// Repeated edits inside this window share one notice per attendee, so a host
+// cannot flood the attendee list (or the mail outbox) by editing in a loop.
+const UPDATE_NOTIFICATION_COOLDOWN_MS = 15 * 60 * 1000;
+
 function formatWhen(instant: Date, locale: string): string {
   return new Intl.DateTimeFormat(locale, {
     dateStyle: 'full',
@@ -74,7 +78,17 @@ export async function notifyEventAttendees(
     if (!fresh || fresh.hiddenAt) return;
 
     const attendees = await tx.eventAttendee.findMany({
-      where: { eventId: event.id, userId: { not: event.hostId }, status: 'APPROVED' },
+      where: {
+        eventId: event.id,
+        userId: { not: event.hostId },
+        status: 'APPROVED',
+        // A host-blocked attendee must not get update/cancellation mail with
+        // the event's private venue, even if a stale attendee row survived.
+        user: {
+          blocksMade: { none: { blockedId: event.hostId } },
+          blocksReceived: { none: { blockerId: event.hostId } },
+        },
+      },
       select: {
         user: {
           select: {
@@ -87,8 +101,23 @@ export async function notifyEventAttendees(
         },
       },
     });
+    // Runs under the same event lock as the writes below. Resolve/dismiss and
+    // hide serialize on this lock, so two edits cannot both pass the check.
+    const recentUpdateUserIds = new Set<string>();
+    if (type === 'EVENT_UPDATED') {
+      const recent = await tx.notification.findMany({
+        where: {
+          type: 'EVENT_UPDATED',
+          createdAt: { gte: new Date(Date.now() - UPDATE_NOTIFICATION_COOLDOWN_MS) },
+          data: { contains: `"eventId":${JSON.stringify(event.id)}` },
+        },
+        select: { userId: true },
+      });
+      for (const row of recent) recentUpdateUserIds.add(row.userId);
+    }
     for (const { user } of attendees) {
       if (user.deletedAt) continue;
+      if (recentUpdateUserIds.has(user.id)) continue;
       const notification = await tx.notification.create({
         data: { userId: user.id, type, data },
         select: { id: true, type: true, data: true, createdAt: true },

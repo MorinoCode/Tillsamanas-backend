@@ -5,6 +5,7 @@ import { managePreferencesLabel, EMAIL_FOOTER_COPY, EMAIL_PAGE_SECURITY } from '
 import {
   createPreferencesToken,
   createUnsubscribeToken,
+  emailTokenHash,
   preferencesUrl,
   unsubscribeUrl,
   verifyPreferencesToken,
@@ -59,6 +60,28 @@ describe('email capability tokens', () => {
     const [payload, sig] = token.split('.');
     const tampered = `${payload}.${sig.slice(0, -1)}${sig.endsWith('A') ? 'B' : 'A'}`;
     expect(verifyPreferencesToken(tampered)).toBeNull();
+  });
+
+  it('binds a token to the lowercased address it was mailed to', () => {
+    const prefs = createPreferencesToken('u1', 'Member@Example.test');
+    expect(verifyPreferencesToken(prefs)).toEqual({
+      userId: 'u1',
+      emailHash: emailTokenHash('member@example.test'),
+    });
+    const unsub = createUnsubscribeToken('u1', 'member@example.test');
+    expect(verifyPreferencesToken(unsub, 'unsub')).toEqual({
+      userId: 'u1',
+      emailHash: emailTokenHash('MEMBER@example.test'),
+    });
+    const url = preferencesUrl('u1', 'member@example.test');
+    expect(
+      verifyPreferencesToken(decodeURIComponent(url.split('token=')[1]))?.emailHash
+    ).toBe(emailTokenHash('member@example.test'));
+    const unsubUrl = unsubscribeUrl('u1', 'member@example.test');
+    expect(
+      verifyPreferencesToken(decodeURIComponent(unsubUrl.split('token=')[1]), 'unsub')
+        ?.emailHash
+    ).toBe(emailTokenHash('member@example.test'));
   });
 
   it('rejects a correctly signed payload with unusable fields', () => {

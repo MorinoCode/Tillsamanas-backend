@@ -22,6 +22,15 @@ describe('users', () => {
     expect(res.body.data.languages).toEqual(['FA', 'SV']);
     expect(res.body.data.eventsJoinedCount).toBe(2);
     expect(res.body.data.password).toBeUndefined();
+    expect(res.body.data.canHostExclusive).toBe(false);
+
+    // The capability the create form reads follows the account's email domain.
+    prismaMock.user.findUnique.mockResolvedValue(
+      user({ email: 'team@tillsamanas.se', _count: { eventRsvps: 0 } })
+    );
+    const official = await request(app).get('/api/v1/users/me').set(authHeader(token));
+    expect(official.status).toBe(200);
+    expect(official.body.data.canHostExclusive).toBe(true);
   });
 
   it('returns 404 when the current user row disappeared', async () => {
@@ -40,6 +49,28 @@ describe('users', () => {
       .set(authHeader(token))
       .send({ city: 'Atlantis' });
     expect(city.status).toBe(400);
+  });
+
+  it('rejects profile updates that race account erasure', async () => {
+    const token = loginAs();
+    const liveLock = { '?column?': 1, id: 'u1', deletedAt: null, password: 'hash:correct' };
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([liveLock])
+      .mockResolvedValueOnce([{ id: 'u1', deletedAt: NOW }]);
+    const deleted = await request(app)
+      .put('/api/v1/users/me')
+      .set(authHeader(token))
+      .send({ name: 'Too late' });
+    expect(deleted.status).toBe(404);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([liveLock]).mockResolvedValueOnce([]);
+    const missing = await request(app)
+      .put('/api/v1/users/me')
+      .set(authHeader(token))
+      .send({ name: 'Too late' });
+    expect(missing.status).toBe(404);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
   });
 
   it('updates every profile field and clears queued mail after opt-out', async () => {
@@ -191,21 +222,21 @@ describe('users', () => {
     prismaMock.user.findUnique.mockResolvedValueOnce(
       user({ id: 'u2', isPrivateMode: true, eventRsvps: [], _count: { eventRsvps: 0 } })
     );
-    prismaMock.block.findFirst.mockResolvedValueOnce(null);
+    prismaMock.block.findMany.mockResolvedValueOnce([]);
     prismaMock.chatConversation.findFirst.mockResolvedValueOnce(null);
     expect((await request(app).get('/api/v1/users/u2').set(authHeader(token))).status).toBe(404);
 
     prismaMock.user.findUnique.mockResolvedValueOnce(
       user({ id: 'u2', isPrivateMode: true, eventRsvps: [], _count: { eventRsvps: 0 } })
     );
-    prismaMock.block.findFirst.mockResolvedValueOnce(null);
+    prismaMock.block.findMany.mockResolvedValueOnce([]);
     prismaMock.chatConversation.findFirst.mockResolvedValueOnce({ id: 'c1' });
     expect((await request(app).get('/api/v1/users/u2').set(authHeader(token))).status).toBe(200);
 
     prismaMock.user.findUnique.mockResolvedValueOnce(
       user({ id: 'u2', isPrivateMode: false, eventRsvps: [], _count: { eventRsvps: 0 } })
     );
-    prismaMock.block.findFirst.mockResolvedValueOnce({ blockerId: 'u2' });
+    prismaMock.block.findMany.mockResolvedValueOnce([{ blockerId: 'u2' }]);
     expect((await request(app).get('/api/v1/users/u2').set(authHeader(token))).status).toBe(404);
   });
 
@@ -221,7 +252,7 @@ describe('users', () => {
         _count: { eventRsvps: 3 },
       })
     );
-    prismaMock.block.findFirst.mockResolvedValue({ blockerId: 'u1' });
+    prismaMock.block.findMany.mockResolvedValue([{ blockerId: 'u1' }]);
     const res = await request(app).get('/api/v1/users/u2').set(authHeader(token));
     expect(res.status).toBe(200);
     expect(res.body.data.isBlockedByMe).toBe(true);
@@ -374,17 +405,31 @@ describe('users', () => {
     prismaMock.event.update.mockResolvedValue(event({ hostId: 'u1', cancelledAt: NOW }));
     prismaMock.emailOutbox.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.invite.findMany
-      .mockResolvedValueOnce([{ id: 'i1', type: 'PLAN' }])
-      .mockResolvedValueOnce([{ id: 'i2', type: 'EVENT' }]);
+      .mockResolvedValueOnce([
+        { id: 'i1', type: 'PLAN', eventId: null },
+        { id: 'i3', type: 'EVENT', eventId: 'e3' },
+      ])
+      .mockResolvedValueOnce([
+        { id: 'i2', type: 'EVENT', eventId: 'e2' },
+        { id: 'i4', type: 'PLAN', eventId: null },
+      ]);
     prismaMock.hostReviewRequest.findMany.mockResolvedValue([{ id: 'h1' }]);
     prismaMock.report.findMany.mockResolvedValue([{ id: 'r1' }]);
     prismaMock.moderationAppeal.findMany.mockResolvedValue([{ id: 'a1' }]);
     prismaMock.notification.findMany.mockResolvedValue([
-      { id: 'n0', data: '{not-json' },
-      { id: 'n3', data: '{"senderName":"X"}' },
-      { id: 'n4', data: '{"inviteId":"i1"}' },
-      { id: 'n1', data: '{"inviteId":"i1","senderName":"X","acceptedByName":"Y"}' },
-      { id: 'n2', data: '{"inviteId":"i2","acceptedByName":"Y"}' },
+      { id: 'n0', type: 'INVITE_RECEIVED', data: '{not-json' },
+      { id: 'n3', type: 'INVITE_RECEIVED', data: '{"senderName":"X"}' },
+      { id: 'n4', type: 'INVITE_RECEIVED', data: '{"inviteId":"i1"}' },
+      { id: 'n1', type: 'INVITE_RECEIVED', data: '{"inviteId":"i1","senderName":"X","acceptedByName":"Y"}' },
+      { id: 'n2', type: 'INVITE_ACCEPTED', data: '{"inviteId":"i2","acceptedByName":"Y"}' },
+      { id: 'n5', type: 'EVENT_RSVP_REQUESTED', data: '{"eventId":"e1","requesterId":"u1","requesterName":"Member One"}' },
+      { id: 'n6', type: 'EVENT_RSVP_REQUESTED', data: '{"eventId":"e1","requesterId":"u9","requesterName":"Other"}' },
+      { id: 'n7', type: 'EVENT_RSVP_REQUESTED', data: '{"eventId":"e1","requesterId":"u1"}' },
+      { id: 'n8', type: 'EVENT_RSVP_APPROVED', data: '{"eventId":"e1","reason":"secret host note"}' },
+      { id: 'n9', type: 'EVENT_RSVP_REJECTED', data: '{"eventId":"e1","reason":"no"}' },
+      { id: 'n10', type: 'EVENT_RSVP_APPROVED', data: '{"eventId":"e2","reason":"other host"}' },
+      { id: 'n11', type: 'EVENT_RSVP_APPROVED', data: '{"eventId":123,"reason":"x"}' },
+      { id: 'n12', type: 'EVENT_RSVP_REJECTED', data: '{"eventId":"e1","reason":null}' },
     ]);
     vi.mocked(sendMail).mockRejectedValueOnce(new Error('smtp down'));
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -401,6 +446,10 @@ describe('users', () => {
     expect(prismaMock.event.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ cancelledAt: expect.any(Date) }),
     }));
+    expect(prismaMock.event.updateMany).toHaveBeenCalledWith({
+      where: { hostId: 'u1', cancelledAt: null, startsAt: { gt: expect.any(Date) } },
+      data: { cancelledAt: expect.any(Date) },
+    });
     expect(prismaMock.notification.update).toHaveBeenCalled();
     expect(prismaMock.message.deleteMany).toHaveBeenCalledWith({
       where: { senderId: 'u1' },
@@ -429,8 +478,47 @@ describe('users', () => {
     expect(prismaMock.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ name: 'Deleted member' }) })
     );
-    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalled();
-    expect(prismaMock.notification.update).toHaveBeenCalledTimes(2);
+    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
+      where: {
+        dedupeKey: {
+          in: expect.arrayContaining([
+            'invite-received:i1',
+            'invite-received:i3',
+            'invite-received:e3:i3',
+            'invite-accepted:i2',
+            'invite-accepted:e2:i2',
+            'invite-accepted:i4',
+          ]),
+        },
+      },
+    });
+    expect(prismaMock.notification.update).toHaveBeenCalledTimes(5);
+    expect(prismaMock.notification.update).toHaveBeenCalledWith({
+      where: { id: 'n5' },
+      data: { data: expect.stringContaining('"requesterName":"Deleted member"') },
+    });
+    expect(prismaMock.notification.update).toHaveBeenCalledWith({
+      where: { id: 'n8' },
+      data: { data: expect.stringContaining('"reason":null') },
+    });
+    expect(prismaMock.notification.update).toHaveBeenCalledWith({
+      where: { id: 'n9' },
+      data: { data: expect.stringContaining('"reason":null') },
+    });
+    expect(prismaMock.eventAttendee.updateMany).toHaveBeenCalledWith({
+      where: { eventId: { in: ['e1'] }, decisionReason: { not: null } },
+      data: { decisionReason: null },
+    });
+    expect(prismaMock.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          suspendedAt: null,
+          suspendedUntil: null,
+          suspensionReason: null,
+          suspendedBy: null,
+        }),
+      })
+    );
     expect(consoleError).toHaveBeenCalledWith('[mail] account deletion receipt failed');
     consoleError.mockRestore();
   });
@@ -530,6 +618,22 @@ describe('users', () => {
     expect(prismaMock.emailOutbox.createMany).not.toHaveBeenCalled();
   });
 
+  it('rejects a host review when account erasure wins before the lock', async () => {
+    for (const lockedUser of [null, { deletedAt: NOW }]) {
+      const token = loginAs();
+      prismaMock.user.findUnique
+        .mockResolvedValueOnce(user({ isVerified: false, canHostOverride: false, email: 'u1@example.test' }))
+        .mockResolvedValueOnce(lockedUser);
+      const res = await request(app)
+        .post('/api/v1/users/me/host-review')
+        .set(authHeader(token))
+        .send({ note: 'please' });
+      expect(res.status).toBe(401);
+    }
+    expect(prismaMock.hostReviewRequest.create).not.toHaveBeenCalled();
+    expect(prismaMock.emailOutbox.createMany).not.toHaveBeenCalled();
+  });
+
   it('handles host-review eligibility, pending and daily-limit branches', async () => {
     const token = loginAs();
     const before = authCounters().unauthorized;
@@ -549,19 +653,27 @@ describe('users', () => {
     prismaMock.hostReviewRequest.count.mockResolvedValueOnce(1);
     expect((await request(app).post('/api/v1/users/me/host-review').set(authHeader(token)).send({})).status).toBe(429);
 
+    // A queue failure inside the transaction rolls the request back; it must
+    // not be swallowed as if PostgreSQL could commit an aborted transaction.
     prismaMock.hostReviewRequest.findFirst.mockResolvedValueOnce(null);
     prismaMock.hostReviewRequest.count.mockResolvedValueOnce(0);
-    prismaMock.hostReviewRequest.create.mockResolvedValue({ id: 'h2', status: 'PENDING', createdAt: NOW });
+    prismaMock.hostReviewRequest.create.mockResolvedValueOnce({ id: 'h2', status: 'PENDING', createdAt: NOW });
     prismaMock.emailOutbox.createMany.mockRejectedValueOnce(new Error('queue down'));
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const created = await request(app).post('/api/v1/users/me/host-review').set(authHeader(token)).send({ note: 'please' });
-    expect(created.status).toBe(202);
+    expect(created.status).toBe(500);
     expect(prismaMock.emailOutbox.createMany).toHaveBeenCalled();
-    expect(consoleError).toHaveBeenCalledWith(
-      '[host-review] alert could not be queued:',
-      'queue down'
+
+    prismaMock.hostReviewRequest.findFirst.mockResolvedValueOnce(null);
+    prismaMock.hostReviewRequest.count.mockResolvedValueOnce(0);
+    prismaMock.hostReviewRequest.create.mockResolvedValueOnce({ id: 'h3', status: 'PENDING', createdAt: NOW });
+    prismaMock.emailOutbox.createMany.mockResolvedValueOnce({ count: 1 });
+    const queued = await request(app).post('/api/v1/users/me/host-review').set(authHeader(token)).send({ note: 'queued' });
+    expect(queued.status).toBe(202);
+    expect(prismaMock.emailOutbox.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ kind: 'host_review', dedupeKey: 'host-review:h3' })],
+      })
     );
-    consoleError.mockRestore();
   });
 
   it('blocks, unblocks and lists members while rejecting self and missing targets', async () => {
@@ -571,9 +683,33 @@ describe('users', () => {
     prismaMock.user.findUnique.mockResolvedValueOnce(null);
     expect((await request(app).post('/api/v1/users/u2/block').set(authHeader(token))).status).toBe(404);
 
-    prismaMock.user.findUnique.mockResolvedValueOnce(user({ id: 'u2' }));
+    prismaMock.user.findUnique.mockResolvedValueOnce(user({ id: 'u2', email: 'u2@example.test' }));
+    prismaMock.event.findMany.mockResolvedValueOnce([{ id: 'e2' }, { id: 'e1' }]);
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([{ eventId: 'e3' }, { eventId: 'e2' }]);
     prismaMock.block.upsert.mockResolvedValue({});
+    prismaMock.emailOutbox.deleteMany.mockResolvedValue({ count: 1 });
     expect((await request(app).post('/api/v1/users/u2/block').set(authHeader(token))).status).toBe(201);
+    expect(prismaMock.$transaction).toHaveBeenCalled();
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(5);
+    expect(prismaMock.eventAttendee.deleteMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        userId: 'u2',
+        event: {
+          hostId: 'u1',
+          OR: [{ endsAt: { gt: expect.any(Date) } }, { endsAt: null, startsAt: { gt: expect.any(Date) } }],
+        },
+      },
+    });
+    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
+      where: {
+        status: { in: ['PENDING', 'SENDING'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+        OR: [
+          { userId: 'u2' },
+          { to: { equals: 'u2@example.test', mode: 'insensitive' } },
+        ],
+      },
+    });
 
     prismaMock.block.deleteMany.mockResolvedValue({ count: 1 });
     expect((await request(app).delete('/api/v1/users/u2/block').set(authHeader(token))).status).toBe(200);
@@ -588,6 +724,38 @@ describe('users', () => {
     expect(list.status).toBe(200);
     expect(list.headers['cache-control']).toBe('private, no-store');
     expect(list.body.data[0].blockedAt).toBe(NOW.toISOString());
+  });
+
+  it('rolls back a block when the cleanup transaction fails and handles a member without email', async () => {
+    const token = loginAs();
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ id: 'u2', email: 'u2@example.test' })
+    );
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([]);
+    prismaMock.block.upsert.mockRejectedValueOnce(new Error('block tx down'));
+    expect(
+      (await request(app).post('/api/v1/users/u2/block').set(authHeader(token))).status
+    ).toBe(500);
+    expect(prismaMock.eventAttendee.deleteMany).not.toHaveBeenCalled();
+    expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+
+    prismaMock.user.findUnique.mockResolvedValueOnce(user({ id: 'u2', email: null }));
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([]);
+    prismaMock.block.upsert.mockResolvedValue({});
+    prismaMock.emailOutbox.deleteMany.mockResolvedValue({ count: 0 });
+    expect(
+      (await request(app).post('/api/v1/users/u2/block').set(authHeader(token))).status
+    ).toBe(201);
+    expect(prismaMock.eventAttendee.deleteMany).toHaveBeenCalledTimes(3);
+    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
+      where: {
+        status: { in: ['PENDING', 'SENDING'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+        OR: [{ userId: 'u2' }],
+      },
+    });
   });
 
   it('maps read, discovery, account and block failures to the error envelope', async () => {
@@ -608,11 +776,13 @@ describe('users', () => {
     prismaMock.user.findUnique.mockRejectedValueOnce(new Error('export down'));
     expect((await request(app).get('/api/v1/users/me/export').set(authHeader(token))).status).toBe(500);
 
-    prismaMock.user.findUnique.mockResolvedValueOnce(user({ isVerified: false, canHostOverride: false }));
+    prismaMock.user.findUnique.mockResolvedValue(user({ isVerified: false, canHostOverride: false }));
     prismaMock.hostReviewRequest.findFirst.mockRejectedValueOnce(new Error('review down'));
     expect((await request(app).post('/api/v1/users/me/host-review').set(authHeader(token)).send({})).status).toBe(500);
 
-    prismaMock.user.findUnique.mockResolvedValueOnce(user({ id: 'u2' }));
+    prismaMock.user.findUnique.mockResolvedValueOnce(user({ id: 'u2', email: 'u2@example.test' }));
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([]);
     prismaMock.block.upsert.mockRejectedValueOnce(new Error('block down'));
     expect((await request(app).post('/api/v1/users/u2/block').set(authHeader(token))).status).toBe(500);
 

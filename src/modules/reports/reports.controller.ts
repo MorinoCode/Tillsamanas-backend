@@ -5,8 +5,10 @@ import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { REPORT_REASONS, type ReportReason } from '../../services/guidelines';
 import { config } from '../../config';
-import { enqueueEmail } from '../../services/emailOutbox';
+import { enqueueEmail, kickEmailOutbox } from '../../services/emailOutbox';
 import { reportAlertEmail } from '../../services/emailTemplates';
+import { recordAuthUnauthorized } from '../../services/authMetrics';
+import { lockLiveUser } from '../../services/userLocks';
 import { redactEventText } from '../../services/eventVisibility';
 
 const createReportSchema = z.object({
@@ -206,43 +208,70 @@ export const ReportsController = {
         };
       }
 
-      const report = await prisma.report.create({
-        data: {
-          reporterId,
-          targetType: body.targetType,
-          targetId: body.targetId,
-          targetUserId,
-          reason: body.reason as ReportReason,
-          details: body.details || null,
-          evidence: evidence as Prisma.InputJsonValue | undefined,
-        },
-        select: { id: true, status: true, createdAt: true },
+      // Re-check the quota and insert under a per-reporter advisory lock. The
+      // early count above is only a fast path; concurrent requests all pass it
+      // and must be serialized here so the daily cap cannot be exceeded.
+      const outcome = await prisma.$transaction(async (tx) => {
+        // Same per-user advisory lock as account erasure, so a report cannot be
+        // inserted (and its alert queued) after erasure has deleted the account.
+        if (!(await lockLiveUser(tx, reporterId))) return { kind: 'unavailable' as const };
+        const recentInLock = await tx.report.count({
+          where: { reporterId, createdAt: { gte: since } },
+        });
+        if (recentInLock >= MAX_REPORTS_PER_DAY) return { kind: 'quota' as const };
+        const report = await tx.report.create({
+          data: {
+            reporterId,
+            targetType: body.targetType,
+            targetId: body.targetId,
+            targetUserId,
+            reason: body.reason as ReportReason,
+            details: body.details || null,
+            evidence: evidence as Prisma.InputJsonValue | undefined,
+          },
+          select: { id: true, status: true, createdAt: true },
+        });
+        if (config.reportEmail) {
+          const mail = reportAlertEmail({
+            reporterId,
+            reportId: report.id,
+            targetType: body.targetType,
+            targetId: body.targetId,
+            targetUserId,
+            reason: body.reason,
+            details: body.details,
+            consoleUrl: config.moderationConsoleUrl,
+          });
+          // The alert commits with the report and rolls back with it: a queue
+          // failure must not leave a stored report that nobody was told about.
+          await enqueueEmail(
+            {
+              to: config.reportEmail,
+              subject: mail.subject,
+              text: mail.text,
+              kind: 'safety_report',
+              dedupeKey: `report:${report.id}`,
+              userId: reporterId,
+            },
+            { client: tx }
+          );
+        }
+        return { kind: 'created' as const, report };
       });
+      if (outcome.kind === 'unavailable') {
+        recordAuthUnauthorized();
+        return res.status(401).json({ success: false, message: 'Account not available' });
+      }
+      if (outcome.kind === 'quota') {
+        return res.status(429).json({
+          success: false,
+          message: 'Too many reports today. Contact support if this is urgent.',
+        });
+      }
+      const { report } = outcome;
 
       if (config.reportEmail) {
-        const mail = reportAlertEmail({
-          reporterId,
-          reportId: report.id,
-          targetType: body.targetType,
-          targetId: body.targetId,
-          targetUserId,
-          reason: body.reason,
-          details: body.details,
-          consoleUrl: config.moderationConsoleUrl,
-        });
-        try {
-          await enqueueEmail({
-            to: config.reportEmail,
-            subject: mail.subject,
-            text: mail.text,
-            kind: 'safety_report',
-            dedupeKey: `report:${report.id}`,
-          });
-        } catch (mailError) {
-          // The report is already durable. A queue outage must not make the
-          // reporter retry and create a second report for the same incident.
-          console.error('[safety] report stored but its alert could not be queued:', mailError);
-        }
+        kickEmailOutbox();
       } else {
         console.warn(`[safety] report ${report.id} stored without a report email recipient`);
       }

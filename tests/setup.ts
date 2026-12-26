@@ -6,7 +6,6 @@
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-only-jwt-secret-that-is-long-enough-0001';
 process.env.MODERATOR_JWT_SECRET = 'test-only-moderator-secret-that-is-long-enough';
-process.env.MODERATOR_MFA_KEY = 'test-only-moderator-mfa-key-long-enough-0001';
 process.env.APPEAL_SECRET = 'test-only-appeal-secret-that-is-long-enough-01';
 process.env.EMAIL_PREFERENCES_SECRET = 'test-only-preferences-secret-long-enough-01';
 process.env.PUBLIC_WEB_URL = 'https://web.example.test';

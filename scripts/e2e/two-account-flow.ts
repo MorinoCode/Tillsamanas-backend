@@ -294,6 +294,7 @@ async function main(): Promise<void> {
   check('protected routes answer 401 for missing and invalid tokens');
 
   // ------------------------------------------------------- register + login --
+  const registrationRequestedAt = Date.now();
   const alice = await register('alice');
   const bob = await register('bob');
   const carol = await register('carol');
@@ -386,14 +387,15 @@ async function main(): Promise<void> {
   check('registration creates an unverified profile (no invented badge)');
 
   // --------------------------------------------------------- email verify --
-  const verifyRequestedAt = Date.now();
   const resend = await call('/auth/resend-verification', {
     method: 'POST',
     token: alice.token,
     body: { lang: 'en' },
   });
   assert.equal(resend.status, 200, JSON.stringify(resend.json));
-  const verifyToken = await latestOutboxToken(verifyRequestedAt, 'auth_verify', alice.email);
+  // The resend is inside the verification cooldown, so it reports success but
+  // leaves the registration link in place instead of queueing another email.
+  const verifyToken = await latestOutboxToken(registrationRequestedAt, 'auth_verify', alice.email);
   const verified = await call('/auth/verify-email', {
     method: 'POST',
     body: { token: verifyToken },

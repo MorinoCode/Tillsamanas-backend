@@ -36,10 +36,6 @@ export const CONSOLE_HTML = `<!doctype html>
       <label>{{email}} <input id="email" type="email" autocomplete="username" required></label>
       <label>{{password}} <input id="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">{{continue}}</button>
-      <div id="mfa-step" hidden>
-        <label>{{mfaLabel}} <input id="mfa-code" inputmode="text" autocapitalize="characters" spellcheck="false" autocomplete="one-time-code" maxlength="32"></label>
-        <button type="button" id="mfa-submit">{{verifySignIn}}</button>
-      </div>
       <p id="login-status" class="muted" role="status"></p>
     </form>
   </section>

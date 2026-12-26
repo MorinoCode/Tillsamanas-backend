@@ -26,16 +26,19 @@ export const SECURITY_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
  * one audit row must not turn a password change or a session revocation into a
  * failed request. The error still reaches the background-error path.
  */
-export async function recordSecurityEvent(input: {
-  userId: string;
-  event: SecurityEventName;
-  sessionId?: string | null;
-  ip?: string | null;
-  userAgent?: string | null;
-  metadata?: Prisma.InputJsonValue;
-}): Promise<void> {
+export async function recordSecurityEvent(
+  input: {
+    userId: string;
+    event: SecurityEventName;
+    sessionId?: string | null;
+    ip?: string | null;
+    userAgent?: string | null;
+    metadata?: Prisma.InputJsonValue;
+  },
+  client: Pick<typeof prisma, 'securityEvent'> = prisma
+): Promise<void> {
   try {
-    await prisma.securityEvent.create({
+    await client.securityEvent.create({
       data: {
         userId: input.userId,
         event: input.event,

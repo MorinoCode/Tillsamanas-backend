@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Request } from 'express';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import { enqueueEmail } from './emailOutbox';
 import { newDeviceEmail } from './emailTemplates';
@@ -46,41 +47,42 @@ function deviceLabel(req: Request): string {
 export async function touchKnownDevice(
   user: { id: string; email: string | null; locale?: string | null },
   req: Request,
-  options: { alertOnNew: boolean }
+  options: { alertOnNew: boolean; tx?: Prisma.TransactionClient }
 ): Promise<{ isNew: boolean; deviceId: string | null }> {
+  const db = options.tx ?? prisma;
   const deviceHash = deviceHashFromRequest(user.id, req);
   const now = new Date();
   const cutoff = now.getTime() - KNOWN_DEVICE_TTL_MS;
-  const existing = await prisma.knownDevice.findUnique({
+  const existing = await db.knownDevice.findUnique({
     where: { userId_deviceHash: { userId: user.id, deviceHash } },
   });
 
   if (existing) {
     const stale = existing.lastSeenAt.getTime() < cutoff;
-    await prisma.knownDevice.update({
+    await db.knownDevice.update({
       where: { id: existing.id },
       data: { lastSeenAt: now },
     });
     if (stale && options.alertOnNew) {
-      await queueNewDeviceEmail(user, req, existing.id, existing.lastSeenAt.getTime());
+      await queueNewDeviceEmail(user, req, existing.id, existing.lastSeenAt.getTime(), options.tx);
     }
     return { isNew: stale, deviceId: existing.id };
   }
 
   let device;
   try {
-    device = await prisma.knownDevice.create({
+    device = await db.knownDevice.create({
       data: { userId: user.id, deviceHash, lastSeenAt: now },
     });
   } catch (err: any) {
     // A concurrent login from the same device won the unique insert. It is
     // known now, not a second new device.
     if (err?.code === 'P2002') {
-      const raced = await prisma.knownDevice.findUnique({
+      const raced = await db.knownDevice.findUnique({
         where: { userId_deviceHash: { userId: user.id, deviceHash } },
       });
       if (raced) {
-        await prisma.knownDevice.update({
+        await db.knownDevice.update({
           where: { id: raced.id },
           data: { lastSeenAt: now },
         });
@@ -91,7 +93,7 @@ export async function touchKnownDevice(
   }
 
   if (options.alertOnNew) {
-    await queueNewDeviceEmail(user, req, device.id, device.createdAt.getTime());
+    await queueNewDeviceEmail(user, req, device.id, device.createdAt.getTime(), options.tx);
   }
   return { isNew: true, deviceId: device.id };
 }
@@ -100,31 +102,38 @@ async function queueNewDeviceEmail(
   user: { id: string; email: string | null; locale?: string | null },
   req: Request,
   deviceId: string,
-  seenAt: number
+  seenAt: number,
+  client?: Prisma.TransactionClient
 ): Promise<void> {
   if (!user.email) return;
   const lang: Language = isLanguage(user.locale) ? user.locale : 'en';
   const template = newDeviceEmail(lang, deviceLabel(req), new Date().toISOString());
+  const mail = {
+    to: user.email,
+    subject: template.subject,
+    text: template.text,
+    kind: 'security_new_device',
+    userId: user.id,
+    locale: lang,
+    dedupeKey: `security-new-device:${deviceId}:${seenAt}`,
+  };
   try {
-    await enqueueEmail({
-      to: user.email,
-      subject: template.subject,
-      text: template.text,
-      kind: 'security_new_device',
-      userId: user.id,
-      locale: lang,
-      dedupeKey: `security-new-device:${deviceId}:${seenAt}`,
-    });
+    // Inside a login transaction the row must roll back with the session; the
+    // caller starts the immediate outbox drain after commit.
+    if (client) await enqueueEmail(mail, { client });
+    else await enqueueEmail(mail);
   } catch (err) {
     console.error('[security] new-device email could not be queued:', (err as Error).message);
   }
-  await recordSecurityEvent({
+  const event = {
     userId: user.id,
-    event: 'NEW_DEVICE',
+    event: 'NEW_DEVICE' as const,
     ip: req.ip,
     userAgent: req.get('user-agent'),
     metadata: { deviceId },
-  });
+  };
+  if (client) await recordSecurityEvent(event, client);
+  else await recordSecurityEvent(event);
 }
 
 /** The 365-day window is enforced on read and again by the scheduled sweep. */

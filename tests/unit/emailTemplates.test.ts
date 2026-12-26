@@ -256,9 +256,7 @@ describe('safety queue mail', () => {
   it('alerts on every moderator security kind without secrets', () => {
     const kinds = [
       'failed_login',
-      'mfa_failed',
       'new_ip',
-      'recovery_code_used',
       'session_drift',
     ] as const;
     for (const kind of kinds) {

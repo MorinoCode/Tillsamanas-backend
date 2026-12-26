@@ -40,7 +40,7 @@ function storedSession(overrides: Record<string, any> = {}) {
     idleExpiresAt: new Date(NOW.getTime() + 30 * MINUTE),
     absoluteExpiresAt: new Date(NOW.getTime() + 8 * HOUR),
     revokedAt: null,
-    moderator: { isActive: true, mfaEnabled: true },
+    moderator: { isActive: true },
     ...overrides,
   };
 }
@@ -108,6 +108,11 @@ describe('moderatorSessions', () => {
     });
   });
 
+  it('rejects a session revoked between the read and the idle refresh', async () => {
+    prismaMocks.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(validateModeratorSession('s1', 'm1')).resolves.toBeNull();
+  });
+
   it('never extends a session past its absolute expiry', async () => {
     prismaMocks.findUnique.mockResolvedValue(
       storedSession({ absoluteExpiresAt: new Date(NOW.getTime() + 10 * MINUTE) })
@@ -120,8 +125,7 @@ describe('moderatorSessions', () => {
     ['missing', null],
     ['another moderator', storedSession({ moderatorId: 'm2' })],
     ['revoked', storedSession({ revokedAt: NOW })],
-    ['inactive moderator', storedSession({ moderator: { isActive: false, mfaEnabled: true } })],
-    ['MFA disabled', storedSession({ moderator: { isActive: true, mfaEnabled: false } })],
+    ['inactive moderator', storedSession({ moderator: { isActive: false } })],
     ['idle expired', storedSession({ idleExpiresAt: NOW })],
     ['absolute expired', storedSession({ absoluteExpiresAt: NOW })],
   ])('rejects a %s session without refreshing it', async (_name, row) => {

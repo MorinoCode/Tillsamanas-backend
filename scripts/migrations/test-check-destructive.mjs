@@ -80,7 +80,16 @@ const RULES = [
   ['rename column', 'rename', 'ALTER TABLE "A" RENAME COLUMN "b" TO "c";\n'],
   ['type change', 'type-change', 'ALTER TABLE "A" ALTER COLUMN "id" TYPE INTEGER USING "id"::integer;\n'],
   ['set not null', 'set-not-null', 'ALTER TABLE "A" ALTER COLUMN "b" SET NOT NULL;\n'],
-  ['add not-null column', 'add-not-null-column', 'ALTER TABLE "A" ADD COLUMN "c" TEXT NOT NULL;\n']
+  ['add not-null column', 'add-not-null-column', 'ALTER TABLE "A" ADD COLUMN "c" TEXT NOT NULL;\n'],
+  // PostgreSQL accepts the short forms without the optional COLUMN keyword.
+  ['drop column without COLUMN', 'drop-column', 'ALTER TABLE "A" DROP "b";\n'],
+  ['rename column without COLUMN', 'rename', 'ALTER TABLE "A" RENAME "b" TO "c";\n'],
+  ['type change without COLUMN', 'type-change', 'ALTER TABLE "A" ALTER "id" TYPE INTEGER USING "id"::integer;\n'],
+  ['type change with SET DATA', 'type-change', 'ALTER TABLE "A" ALTER "id" SET DATA TYPE TEXT;\n'],
+  ['set not null without COLUMN', 'set-not-null', 'ALTER TABLE "A" ALTER "b" SET NOT NULL;\n'],
+  ['add not-null column without COLUMN', 'add-not-null-column', 'ALTER TABLE "A" ADD "c" TEXT NOT NULL;\n'],
+  ['create function', 'create-function', 'CREATE OR REPLACE FUNCTION "f"() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;\n'],
+  ['create procedure', 'create-function', 'CREATE PROCEDURE "p"() LANGUAGE sql AS $$ SELECT 1 $$;\n']
 ];
 
 async function main() {
@@ -224,6 +233,33 @@ async function main() {
     );
     assert.equal(result.status, 0, result.stderr);
     check('ADD COLUMN ... NOT NULL with a DEFAULT is allowed');
+  }
+
+  {
+    const safe = 'ALTER TABLE "A" ADD "c" TEXT NOT NULL DEFAULT \'\';\n';
+    const result = await runScenario(
+      { '001_init': INIT, '002_backfill': safe },
+      baselineOf('001_init', INIT)
+    );
+    assert.equal(result.status, 0, result.stderr);
+    check('short-form ADD ... NOT NULL with a DEFAULT is allowed');
+  }
+
+  for (const [label, sql] of [
+    ['DROP CONSTRAINT', 'ALTER TABLE "A" DROP CONSTRAINT "A_fk";\n'],
+    ['ALTER COLUMN ... DROP DEFAULT', 'ALTER TABLE "A" ALTER COLUMN "b" DROP DEFAULT;\n'],
+    ['DROP NOT NULL', 'ALTER TABLE "A" ALTER COLUMN "b" DROP NOT NULL;\n'],
+    ['RENAME CONSTRAINT', 'ALTER TABLE "A" RENAME CONSTRAINT "x" TO "y";\n'],
+    ['ADD CONSTRAINT ... CHECK', 'ALTER TABLE "A" ADD CONSTRAINT "x" CHECK ("b" IS NOT NULL);\n'],
+    ['ADD FOREIGN KEY', 'ALTER TABLE "A" ADD FOREIGN KEY ("b") REFERENCES "B"("id");\n'],
+    ['ADD UNIQUE', 'ALTER TABLE "A" ADD UNIQUE ("b");\n']
+  ]) {
+    const result = await runScenario(
+      { '001_init': INIT, '002_safe': sql },
+      baselineOf('001_init', INIT)
+    );
+    assert.equal(result.status, 0, `${label} must be allowed: ${result.stderr}`);
+    check(`${label} is not treated as destructive`);
   }
 
   {

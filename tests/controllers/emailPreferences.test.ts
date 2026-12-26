@@ -109,10 +109,43 @@ describe('email preferences', () => {
     const res = await request(app)
       .post('/api/v1/email/unsubscribe')
       .set('Accept', 'application/json')
-      .send({ token: unsubscribeToken() });
+      .send({ token: unsubscribeToken('u1', null) });
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: false });
     expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a link mailed to the old address after an email change', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ email: 'new@example.test' }));
+    const stale = await request(app)
+      .get(`/api/v1/email/preferences?token=${preferencesToken('u1', 'old@example.test')}`);
+    expect(stale.status).toBe(404);
+
+    const staleUnsub = await request(app)
+      .post('/api/v1/email/unsubscribe')
+      .set('Accept', 'application/json')
+      .send({ token: unsubscribeToken('u1', 'old@example.test') });
+    expect(staleUnsub.status).toBe(404);
+  });
+
+  it('still accepts a legacy capability token without an address binding', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user());
+    const res = await request(app).get(
+      `/api/v1/email/preferences?token=${preferencesToken('u1', null)}`
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('rejects a bound token when the member has no current address or no row', async () => {
+    prismaMock.user.findFirst.mockResolvedValueOnce(user({ email: null }));
+    const noAddress = await request(app)
+      .get(`/api/v1/email/preferences?token=${preferencesToken()}`);
+    expect(noAddress.status).toBe(404);
+
+    prismaMock.user.findFirst.mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .get(`/api/v1/email/preferences?token=${preferencesToken()}`);
+    expect(missing.status).toBe(404);
   });
 
   it('rejects a prefs token on the unsubscribe endpoint', async () => {

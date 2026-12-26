@@ -13,7 +13,7 @@ export const swaggerComponents = {
         scheme: 'bearer',
         bearerFormat: 'JWT',
         description:
-          'Moderator session token issued only after password + TOTP/recovery-code verification. High-risk mutations additionally require a recent re-authentication within MODERATOR_REAUTH_MINUTES.',
+          'Moderator session token issued after password verification. High-risk mutations additionally require a recent password re-authentication within MODERATOR_REAUTH_MINUTES.',
       },
       capabilityToken: {
         type: 'apiKey',
@@ -114,52 +114,6 @@ export const swaggerComponents = {
           newPassword: { type: 'string', minLength: 8, maxLength: 200 },
         },
       },
-      MfaCodeRequest: {
-        type: 'object',
-        required: ['challengeId', 'code'],
-        properties: {
-          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
-          code: { type: 'string', minLength: 6, maxLength: 32 },
-        },
-      },
-      MfaPasskeyVerifyRequest: {
-        type: 'object',
-        required: ['challengeId', 'response'],
-        properties: {
-          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
-          response: {
-            type: 'object',
-            additionalProperties: true,
-            description: 'The PublicKeyCredential JSON returned by navigator.credentials.get().',
-          },
-        },
-      },
-      MfaPasskeyRegisterRequest: {
-        type: 'object',
-        required: ['challengeId', 'response'],
-        properties: {
-          challengeId: { type: 'string', minLength: 1, maxLength: 100 },
-          response: {
-            type: 'object',
-            additionalProperties: true,
-            description: 'The PublicKeyCredential JSON returned by navigator.credentials.create().',
-          },
-          name: { type: 'string', maxLength: 60 },
-        },
-      },
-      MfaTotpConfirmRequest: {
-        type: 'object',
-        required: ['code'],
-        properties: { code: { type: 'string', minLength: 6, maxLength: 32 } },
-      },
-      MfaDisableRequest: {
-        type: 'object',
-        required: ['password'],
-        properties: {
-          password: { type: 'string', minLength: 1, maxLength: 200 },
-          code: { type: 'string', maxLength: 32 },
-        },
-      },
       AcceptGuidelinesRequest: {
         type: 'object',
         required: ['version'],
@@ -249,7 +203,13 @@ export const swaggerComponents = {
         properties: {
           title: { type: 'string', minLength: 3, maxLength: 180 },
           persianTitle: { type: 'string', maxLength: 180 },
-          category: { type: 'string', minLength: 1, maxLength: 40, default: 'CULTURE' },
+          category: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 40,
+            default: 'CULTURE',
+            description: 'Category code. EXCLUSIVE is reserved for hosts on OFFICIAL_HOST_DOMAINS.',
+          },
           startsAt: { type: 'string', format: 'date-time', description: 'Must be at least 60 seconds in the future.' },
           endsAt: {
             type: 'string',
@@ -280,7 +240,12 @@ export const swaggerComponents = {
         properties: {
           title: { type: 'string', minLength: 3, maxLength: 180 },
           persianTitle: { type: 'string', maxLength: 180 },
-          category: { type: 'string', minLength: 1, maxLength: 40 },
+          category: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 40,
+            description: 'Category code. EXCLUSIVE is reserved for hosts on OFFICIAL_HOST_DOMAINS.',
+          },
           startsAt: { type: 'string', format: 'date-time' },
           endsAt: { type: 'string', format: 'date-time', nullable: true },
           city: { type: 'string', minLength: 1, maxLength: 80 },
@@ -378,20 +343,11 @@ export const swaggerComponents = {
           password: { type: 'string', minLength: 1, maxLength: 200 },
         },
       },
-      ModeratorMfaRequest: {
-        type: 'object',
-        required: ['challengeToken', 'code'],
-        properties: {
-          challengeToken: { type: 'string', minLength: 20, maxLength: 2000 },
-          code: { type: 'string', minLength: 6, maxLength: 32, description: 'Six-digit TOTP or a recovery code.' },
-        },
-      },
       ModeratorReauthRequest: {
         type: 'object',
-        required: ['password', 'code'],
+        required: ['password'],
         properties: {
           password: { type: 'string', minLength: 1, maxLength: 200 },
-          code: { type: 'string', minLength: 6, maxLength: 32 },
         },
       },
       ModerationReasonRequest: {

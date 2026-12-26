@@ -80,6 +80,9 @@ describe('auth side-effect and error paths', () => {
 
   it('does not fail password reset when its email cannot be queued', async () => {
     prismaMock.user.findFirst.mockResolvedValue(user());
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([{ id: 'u1', email: 'u1@example.test', deletedAt: null }]);
     prismaMock.emailOutbox.createMany.mockRejectedValue(new Error('mail down'));
     const res = await request(app)
       .post('/api/v1/auth/forgot-password')
@@ -99,6 +102,7 @@ describe('auth side-effect and error paths', () => {
 
     prismaMock.authToken.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.authToken.findUnique.mockResolvedValue({ userId: 'u1' });
+    prismaMock.user.findUnique.mockResolvedValueOnce(user());
     const verified = await request(app)
       .post('/api/v1/auth/verify-email')
       .send({ token: 'x'.repeat(20) });
@@ -254,7 +258,7 @@ describe('profile serialization edge cases', () => {
 });
 
 describe('report alert failure', () => {
-  it('still stores a report when the alert queue rejects', async () => {
+  it('rolls back the report when its alert cannot be queued', async () => {
     const token = loginAs();
     prismaMock.report.count.mockResolvedValue(0);
     prismaMock.user.findUnique.mockResolvedValue(user({ id: 'u2' }));
@@ -266,6 +270,9 @@ describe('report alert failure', () => {
       .post('/api/v1/reports')
       .set(authHeader(token))
       .send({ targetType: 'PROFILE', targetId: 'u2', reason: 'SPAM' });
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(500);
+    expect(prismaMock.report.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ reporterId: 'u1' }) })
+    );
   });
 });

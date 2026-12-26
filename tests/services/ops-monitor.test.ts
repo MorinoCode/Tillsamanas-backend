@@ -13,7 +13,6 @@ const boundary = vi.hoisted(() => ({
   getRedisClient: vi.fn(),
   pruneModeratorAuthEvents: vi.fn(),
   pruneModeratorSessions: vi.fn(),
-  pruneModeratorMfaChallenges: vi.fn(),
   runRetention: vi.fn(),
   maybeAlertCanary: vi.fn(),
   pruneKnownDevices: vi.fn(),
@@ -51,9 +50,6 @@ vi.mock('../../src/services/moderatorAudit', () => ({
 }));
 vi.mock('../../src/services/moderatorSessions', () => ({
   pruneModeratorSessions: boundary.pruneModeratorSessions,
-}));
-vi.mock('../../src/services/moderatorMfaChallenges', () => ({
-  pruneModeratorMfaChallenges: boundary.pruneModeratorMfaChallenges,
 }));
 vi.mock('../../src/services/retention', () => ({
   runRetention: boundary.runRetention,
@@ -152,7 +148,6 @@ beforeEach(() => {
   for (const name of [
     'pruneModeratorAuthEvents',
     'pruneModeratorSessions',
-    'pruneModeratorMfaChallenges',
     'runRetention',
     'pruneKnownDevices',
     'pruneEmailChangeRequests',
@@ -320,7 +315,6 @@ describe('ops monitor tick', () => {
     for (const name of [
       'pruneModeratorAuthEvents',
       'pruneModeratorSessions',
-      'pruneModeratorMfaChallenges',
       'runRetention',
       'pruneKnownDevices',
       'pruneEmailChangeRequests',

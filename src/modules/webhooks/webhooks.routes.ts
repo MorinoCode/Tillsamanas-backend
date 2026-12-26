@@ -8,9 +8,11 @@ const router = Router();
  * transient database failure escapes to `unhandledRejection`, which exits the
  * API process instead of answering 500 and recording the error.
  */
-function asyncHandler(handler: (req: Request, res: Response) => Promise<unknown>) {
+function asyncHandler(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>
+) {
   return (req: Request, res: Response, next: NextFunction) => {
-    handler(req, res).catch(next);
+    handler(req, res, next).catch(next);
   };
 }
 

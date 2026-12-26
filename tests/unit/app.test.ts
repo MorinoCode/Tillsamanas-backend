@@ -56,7 +56,8 @@ describe('Express app', () => {
       .set('Origin', 'http://localhost:3344');
     const exposed = String(res.headers['access-control-expose-headers'] || '').toLowerCase();
     expect(exposed).toContain('x-request-id');
-    // Without this the data export always downloads as the client fallback name.
+    // Without this a data export or event calendar always downloads as the
+    // client fallback name.
     expect(exposed).toContain('content-disposition');
   });
 

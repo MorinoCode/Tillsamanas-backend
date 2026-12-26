@@ -31,8 +31,8 @@ import surface used by the controller.
   through the web app's SSR: every API call would then come from the web
   server's IP, and the allowlist would either fail or have to allow the whole
   web tier.
-- The HTML shell holds no data and no credentials. After the second factor,
-  the moderator session is an `HttpOnly`, `SameSite=Strict` cookie scoped to
+- The HTML shell holds no data and no credentials. After sign-in, the
+  moderator session is an `HttpOnly`, `SameSite=Strict` cookie scoped to
   `/api/v1/moderation` (`Secure` in production); page script cannot read it.
   Console mutations also send `X-Requested-With: fetch`, and a cookie-authenticated
   mutation must match the console's Origin/Host. Bearer tokens remain available
@@ -86,7 +86,7 @@ message, event or profile was deleted afterwards.
 The break-glass console supports only reads: newest/unread/urgent/overdue
 report queues, report detail, evidence, host reviews, appeals, the moderator
 session inventory, and the sign-in audit. It has no decision controls and no
-re-authentication form. The only POSTs its script can send are sign-in, MFA and
+re-authentication form. The only POSTs its script can send are sign-in and
 sign-out; a unit test pins that contract, and the browser suite asserts that a
 report, host review and appeal open without a Resolve, Approve or Accept
 button.
@@ -151,27 +151,19 @@ Approving sets `canHostOverride` and notifies the member
 never owned that flag, so a rejection must not revoke an override granted for an
 unrelated reason.
 
-## Sign-in audit and MFA
+## Sign-in audit
 
-Moderator access requires a password **and** TOTP (RFC 6238). A successful
-password check returns only a five-minute MFA challenge, never an access token.
-The challenge is a database row: single-use, attempt-limited to five wrong
-codes, and consumed atomically before a session is created, so a replayed token
-cannot mint a second session. `POST /moderation/auth/mfa` accepts a six-digit
-authenticator code or a one-time recovery code and creates a server-side
-`ModeratorSession`.
-
-Enrollment is operator-only, deliberately: a stolen password must not be able
-to replace the second factor. Run `npm run moderator:create` (or re-run it with
-`MODERATOR_ROTATE_MFA=1`) with `MODERATOR_EMAIL` and `MODERATOR_PASSWORD`
-present. The command prints the `otpauth://` URI and the ten recovery codes
-once; store them offline. `MODERATOR_MFA_KEY` (at least 32 characters in
-production) encrypts the TOTP secret with AES-256-GCM. Recovery codes are stored
-as one-way keyed hashes and are removed when used. An existing moderator with
-`mfaEnabled=false` is locked out until an operator enrolls it.
+Moderator MFA and the `/moderation/auth/mfa` endpoint were removed on
+2026-12-26. Moderator access is now password-only: `POST
+/moderation/auth/login` verifies the password (with the same generic 401 for
+unknown email, disabled account and bad password), re-reads the credential
+under a `Moderator` row lock, creates a server-side `ModeratorSession` and
+returns the session token (or sets the console cookie for browser requests).
+`npm run moderator:create` takes the same row lock while it updates the
+password and revokes sessions, so a rotation that commits after the password
+compare rejects that login as `credential_changed`.
 
 `ModeratorAuthEvent` stores the full trail: `LOGIN_SUCCEEDED`, `LOGIN_FAILED`,
-`MFA_CHALLENGE_ISSUED`, `MFA_SUCCEEDED`, `MFA_FAILED`, `RECOVERY_CODE_USED`,
 `REAUTH_SUCCEEDED`, `REAUTH_FAILED`, `SESSION_REVOKED` and `NEW_IP`, with email,
 moderator id when known, session id, IP, user agent, internal reason and
 optional metadata. Responses stay identical for unknown email, disabled account
@@ -196,18 +188,16 @@ recorded IP/device writes a one-time `NEW_IP` drift audit row plus a
 not a hard session binding because an allowlisted operator may legitimately
 roam between approved networks.
 
-`POST /moderation/auth/reauth` requires the password and a fresh authenticator
-or recovery code. Suspend/unsuspend, event/message hide/restore, report
-resolve/dismiss and host-review/appeal decisions are rejected with
-`REAUTH_REQUIRED` unless the current session re-authenticated within
-`MODERATOR_REAUTH_MINUTES` (default 5). A fresh MFA login establishes the
-session but **does not** authorize a destructive action by itself; the first
-such action must explicitly call `/auth/reauth`.
+`POST /moderation/auth/reauth` requires the current password. Suspend/unsuspend,
+event/message hide/restore, report resolve/dismiss and host-review/appeal
+decisions are rejected with `REAUTH_REQUIRED` unless the current session
+re-authenticated within `MODERATOR_REAUTH_MINUTES` (default 5). A fresh login
+establishes the session but **does not** authorize a destructive action by
+itself; the first such action must explicitly call `/auth/reauth`.
 
-A new-IP login, a failed moderator password and a failed MFA check queue a
-`moderator_security` alert email to the moderator and an operations webhook
-(not the code, secret or token). Failed alerts are throttled to avoid becoming
-a mail bomb.
+A new-IP login and a failed moderator password queue a `moderator_security`
+alert email to the moderator and an operations webhook (not the password or
+token). Failed alerts are throttled to avoid becoming a mail bomb.
 
 ### Client IP and X-Forwarded-For
 
@@ -239,15 +229,15 @@ With the API running in test mode (`RATE_LIMITS_DISABLED=1`,
 1. `GET /api/v1/moderation/console` returns HTML from the API and is reachable
    only from an allowlisted IP; a direct request with a spoofed
    `X-Forwarded-For` is not treated as an allowlisted client.
-2. Run `moderator:create`, open the console, complete TOTP, review the Sessions
-   tab, then use the header Sign out button. Confirm the sign-in shell returns,
-   the cookie is gone, the old token is rejected immediately and the auth trail
-   contains challenge/MFA/session rows.
+2. Run `moderator:create`, open the console, review the Sessions tab, then use
+   the header Sign out button. Confirm the sign-in shell returns, the cookie is
+   gone, the old token is rejected immediately and the auth trail contains
+   sign-in/session rows.
 3. Open the overdue queue, view evidence, and confirm one
    `EVIDENCE_VIEWED` row per view in `/moderation/actions`.
 4. Open a report in the console and confirm it shows evidence but no decision
    button. Make the same decision in the admin app: the first destructive
-   action must ask for the password + code, then resolve it, and confirm the
+   action must ask for the password, then resolve it, and confirm the
    reporter has a `REPORT_RESOLVED` notification and a `report_outcome` outbox
    row.
 5. Suspend an account, take the appeal link from `account_suspended` mail,
@@ -256,6 +246,6 @@ With the API running in test mode (`RATE_LIMITS_DISABLED=1`,
 6. Approve a host review in the admin app, then reject a second request;
    `canHostOverride` stays true.
 
-The acceptance suite (`npm run test:safety`) covers the sign-in/MFA/session,
+The acceptance suite (`npm run test:safety`) covers the sign-in/session,
 re-auth, spoofed X-Forwarded-For and queue checks, plus 200 pending reports
 keeping both the newest and overdue queues visible through cursors.

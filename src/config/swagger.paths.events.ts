@@ -72,6 +72,83 @@ export const eventsPaths = {
       }),
     },
 
+    '/events/{id}/attendees/{userId}/checkin': {
+      post: operation('Events', 'Toggle host check-in for an approved attendee', {
+        auth: 'member',
+        params: [idParam, userIdParam],
+        responses: { 200: json('Updated check-in timestamp.') },
+        errors: [401, 403, 404, 409],
+      }),
+    },
+
+    '/events/bookmarks': {
+      get: operation('Events', 'List events bookmarked by the caller', {
+        auth: 'member',
+        responses: { 200: json('Bookmarked event cards and IDs.') },
+        errors: [401],
+      }),
+    },
+
+    '/events/calendar.ics': {
+      get: operation('Events', 'Public live WebCal/ICS calendar feed', {
+        auth: 'public',
+        params: [
+          stringQuery('city', 'Optional Swedish city filter.'),
+          enumQuery('lang', ['fa', 'sv', 'en'], 'Language for event links.'),
+        ],
+        responses: { 200: text('RFC 5545 multi-event calendar feed.', 'text/calendar') },
+        errors: [],
+      }),
+    },
+
+    '/events/my-calendar/link': {
+      get: operation('Events', 'Get signed WebCal/HTTPS links for the caller’s events', {
+        auth: 'member',
+        params: [enumQuery('lang', ['fa', 'sv', 'en'], 'Language for event links.')],
+        responses: { 200: json('Signed WebCal and HTTPS feed URLs.') },
+        errors: [401],
+      }),
+    },
+
+    '/events/my-calendar.ics': {
+      get: operation('Events', 'Signed personal live WebCal/ICS calendar feed', {
+        auth: 'capability',
+        params: [enumQuery('lang', ['fa', 'sv', 'en'], 'Language for event links.')],
+        responses: { 200: text('RFC 5545 personal calendar feed.', 'text/calendar') },
+        errors: [401],
+      }),
+    },
+
+    '/events/{id}/bookmark': {
+      post: operation('Events', 'Bookmark an event', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 201: json('Event bookmarked.') },
+        errors: [401, 404],
+      }),
+      delete: operation('Events', 'Remove an event bookmark', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 200: json('Bookmark removed.') },
+        errors: [401],
+      }),
+    },
+
+    '/events/{id}/waitlist': {
+      post: operation('Events', 'Join the waitlist for a full event', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 201: json('Added to waitlist.') },
+        errors: [401, 403, 404, 409],
+      }),
+      delete: operation('Events', 'Leave the waitlist for an event', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 200: json('Removed from waitlist.') },
+        errors: [401],
+      }),
+    },
+
     '/events/{id}/calendar.ics': {
       get: operation('Events', 'Download an event calendar file', {
         auth: 'optional-member',
@@ -80,6 +157,28 @@ export const eventsPaths = {
           200: text('RFC 5545 calendar attachment.', 'text/calendar'),
         },
         errors: [404],
+      }),
+    },
+
+    '/events/{id}/chat': {
+      get: operation('Events', 'List messages in the event group chat', {
+        auth: 'member',
+        description:
+          'Available only to the host and approved attendees. Becomes read-only 24 hours after the event ends or when cancelled.',
+        params: [
+          idParam,
+          intQuery('limit', { min: 1, max: 100, default: 50 }),
+          stringQuery('before', 'ISO timestamp cursor for older messages.'),
+        ],
+        responses: { 200: json('Event group chat messages and archive status.') },
+        errors: [400, 401, 403, 404],
+      }),
+      post: operation('Events', 'Send a message to the event group chat', {
+        auth: 'member',
+        params: [idParam],
+        body: 'SendMessageRequest',
+        responses: { 201: json('Created event group chat message.') },
+        errors: [400, 401, 403, 404, 409],
       }),
     },
 

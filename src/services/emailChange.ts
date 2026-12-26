@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { prisma } from '../db/prisma';
 import { config } from '../config';
-import { enqueueEmail } from './emailOutbox';
+import { enqueueEmail, kickEmailOutbox, MEMBER_MAIL_KINDS } from './emailOutbox';
 import { emailChangeConfirmEmail, emailChangedEmail } from './emailTemplates';
 import { isLanguage, webPath, type Language } from './lang';
 import { recordSecurityEvent } from './securityAudit';
 import { revokedSessionData } from './sessions';
+import { disconnectSessionSockets, getSocketIO } from '../modules/chat/chat.gateway';
 
 /**
  * Two-sided email change.
@@ -27,6 +28,7 @@ function changeLink(lang: Language, token: string): string {
 }
 
 export type EmailChangeRequestOutcome = 'created' | 'ignored';
+
 export type EmailChangeConfirmOutcome =
   | 'pending'
   | 'changed'
@@ -37,6 +39,7 @@ export async function requestEmailChange(input: {
   userId: string;
   oldEmail: string | null;
   newEmail: string;
+  verifiedPasswordHash: string;
   lang: Language;
   locale?: string | null;
   ip?: string | null;
@@ -82,8 +85,11 @@ export async function requestEmailChange(input: {
   const oldToken = randomBytes(32).toString('hex');
   const newToken = randomBytes(32).toString('hex');
   const expiresAt = new Date(now.getTime() + EMAIL_CHANGE_TTL_MS);
+  const oldTemplate = emailChangeConfirmEmail(input.lang, 'old', changeLink(input.lang, oldToken));
+  const newTemplate = emailChangeConfirmEmail(input.lang, 'new', changeLink(input.lang, newToken));
+  const locale = input.locale || input.lang;
 
-  let request;
+  let request: { id: string } | null;
   try {
     // One pending request per member. The advisory lock serializes concurrent
     // starts for the same user; rotating (delete + insert) stays one atomic
@@ -92,12 +98,27 @@ export async function requestEmailChange(input: {
       // pg_advisory_xact_lock returns void; cast it so Prisma's raw-query
       // deserializer has a scalar column instead of an unsupported void.
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${input.userId}))::text`;
+      // The password was checked before this transaction. Re-read the account
+      // under the lock shared with password reset/change and erasure: a rotation
+      // that won the lock first must invalidate this request, not the reverse.
+      const current = await tx.user.findUnique({
+        where: { id: input.userId },
+        select: { email: true, password: true, deletedAt: true },
+      });
+      if (
+        !current ||
+        current.deletedAt ||
+        current.email !== oldEmail ||
+        current.password !== input.verifiedPasswordHash
+      ) {
+        return null;
+      }
       await tx.emailChangeRequest.deleteMany({
         where: {
           OR: [{ userId: input.userId }, { expiresAt: { lt: new Date(now.getTime() - EMAIL_CHANGE_GRACE_MS) } }],
         },
       });
-      return tx.emailChangeRequest.create({
+      const created = await tx.emailChangeRequest.create({
         data: {
           userId: input.userId,
           oldEmail,
@@ -107,6 +128,34 @@ export async function requestEmailChange(input: {
           expiresAt,
         },
       });
+      // Queue both confirmations in this transaction, so a rollback removes
+      // them together with the request row. The rows are invisible until
+      // commit; the caller starts the immediate drain afterwards.
+      await enqueueEmail(
+        {
+          to: oldEmail,
+          subject: oldTemplate.subject,
+          text: oldTemplate.text,
+          kind: 'security_email_change_old',
+          userId: input.userId,
+          locale,
+          dedupeKey: `email-change-old:${created.id}`,
+        },
+        { client: tx }
+      );
+      await enqueueEmail(
+        {
+          to: newEmail,
+          subject: newTemplate.subject,
+          text: newTemplate.text,
+          kind: 'security_email_change_new',
+          userId: input.userId,
+          locale,
+          dedupeKey: `email-change-new:${created.id}`,
+        },
+        { client: tx }
+      );
+      return created;
     });
   } catch (err: any) {
     // A concurrent request for the same new address (or another pending row)
@@ -118,33 +167,14 @@ export async function requestEmailChange(input: {
     throw err;
   }
 
-  const oldTemplate = emailChangeConfirmEmail(input.lang, 'old', changeLink(input.lang, oldToken));
-  const newTemplate = emailChangeConfirmEmail(input.lang, 'new', changeLink(input.lang, newToken));
-  const locale = input.locale || input.lang;
-  try {
-    await enqueueEmail({
-      to: oldEmail,
-      subject: oldTemplate.subject,
-      text: oldTemplate.text,
-      kind: 'security_email_change_old',
-      userId: input.userId,
-      locale,
-      dedupeKey: `email-change-old:${request.id}`,
-    });
-    await enqueueEmail({
-      to: newEmail,
-      subject: newTemplate.subject,
-      text: newTemplate.text,
-      kind: 'security_email_change_new',
-      userId: input.userId,
-      locale,
-      dedupeKey: `email-change-new:${request.id}`,
-    });
-  } catch (err) {
-    // The request row is the durable state. The generic response is unchanged;
-    // the member can request again, which rotates both tokens.
-    console.error('[security] email-change confirmation could not be queued:', (err as Error).message);
+  if (!request) {
+    await audit('ignored', 'stale_state');
+    return { outcome: 'ignored' };
   }
+
+  // The confirmations were written in the committed transaction and are
+  // visible now; start the immediate drain.
+  kickEmailOutbox();
 
   await audit('created');
   return { outcome: 'created' };
@@ -201,6 +231,14 @@ export async function confirmEmailChange(input: {
   let result: { outcome: 'changed' | 'conflict'; revoked: number };
   try {
     result = await prisma.$transaction(async (tx) => {
+      // Serialize with reset-token issuance for the same member: issuance locks
+      // the account row and re-checks the address, so a stale-address link can
+      // never be minted after this swap commits (and one minted before it is
+      // marked used below).
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`auth-token:${request.userId}:PASSWORD_RESET`}))::text`;
+      // Also take the per-user lock used by password reset, password change and
+      // erasure, so a reset cannot update the password after this swap commits.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${request.userId}))::text`;
       // Claim the row with a conditional delete before swapping the account.
       // A concurrent confirmation or password reset may have removed it after
       // the read above; deleteMany makes that race a clean 400 instead of an
@@ -221,6 +259,26 @@ export async function confirmEmailChange(input: {
       const revoked = await tx.session.updateMany({
         where: { userId: request.userId, revokedAt: null },
         data: revokedSessionData(),
+      });
+      // A password-reset link issued for the old address must not outlive the
+      // email change: the attacker holding the old mailbox could otherwise
+      // reset the password after every session was revoked.
+      await tx.authToken.updateMany({
+        where: {
+          userId: request.userId,
+          type: 'PASSWORD_RESET',
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { usedAt: now },
+      });
+      // Subscription mail queued for the old address must not outlive it.
+      await tx.emailOutbox.deleteMany({
+        where: {
+          to: { equals: current.oldEmail, mode: 'insensitive' },
+          status: { in: ['PENDING', 'SENDING'] },
+          kind: { in: [...MEMBER_MAIL_KINDS] },
+        },
       });
       return { outcome: 'changed', revoked: revoked.count };
     });
@@ -250,6 +308,11 @@ export async function confirmEmailChange(input: {
     });
     return { outcome: 'conflict' };
   }
+
+  // Every session was revoked; close live sockets so the old devices stop
+  // receiving room events immediately.
+  const io = getSocketIO();
+  if (io) await disconnectSessionSockets(io, request.userId, {});
 
   const lang: Language = isLanguage(request.user.locale) ? request.user.locale : 'en';
   const notice = emailChangedEmail(lang, current.newEmail);

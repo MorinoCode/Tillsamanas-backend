@@ -333,6 +333,29 @@ describe('join and leave conversation', () => {
     );
   });
 
+  it('rate limits join_conversation per member before the database lookups', async () => {
+    const { connect } = await boot();
+    const socket = fakeSocket();
+    connect(socket);
+    serviceDb.chatConversation.findUnique.mockResolvedValue({
+      user1Id: 'u1',
+      user2Id: 'u2',
+    });
+
+    for (let index = 0; index < 60; index += 1) {
+      const ack = vi.fn();
+      await socket.handlers.join_conversation(`c${index}`, ack);
+      expect(ack).toHaveBeenCalledWith({ ok: true });
+    }
+    expect(serviceDb.chatConversation.findUnique).toHaveBeenCalledTimes(60);
+
+    const limitedAck = vi.fn();
+    await socket.handlers.join_conversation('c-over', limitedAck);
+    expect(limitedAck).toHaveBeenCalledWith({ ok: false, error: 'rate_limited' });
+    expect(serviceDb.chatConversation.findUnique).toHaveBeenCalledTimes(60);
+    expect(boundary.hasActiveSession).toHaveBeenCalledTimes(60);
+  });
+
   it('leaves only when an id is supplied', async () => {
     const { connect } = await boot();
     const socket = fakeSocket();
@@ -396,6 +419,27 @@ describe('send_message', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('shares one send budget across every socket of the same member', async () => {
+    const { connect } = await boot();
+    const first = fakeSocket({ userId: 'u1', sessionId: 's1' });
+    const second = fakeSocket({ userId: 'u1', sessionId: 's2' });
+    connect(first);
+    connect(second);
+    first.join('conv_c1');
+    second.join('conv_c1');
+    serviceDb.chatConversation.findUnique.mockResolvedValue(null);
+
+    for (let index = 0; index < 30; index += 1) {
+      await first.handlers.send_message({ conversationId: 'c1', text: `m${index}` });
+    }
+    expect(first.emit).not.toHaveBeenCalledWith('message_error', expect.anything());
+
+    await second.handlers.send_message({ conversationId: 'c1', text: 'over' });
+    expect(second.emit).toHaveBeenCalledWith('message_error', {
+      message: 'You are sending messages too quickly.',
+    });
   });
 
   it('requires the socket to have joined the room', async () => {
@@ -706,6 +750,21 @@ describe('typing and disconnect', () => {
     });
   });
 
+  it('rate limits typing per member before fan-out', async () => {
+    const { connect } = await boot();
+    const socket = fakeSocket();
+    connect(socket);
+    socket.join('conv_c1');
+
+    for (let index = 0; index < 120; index += 1) {
+      socket.handlers.typing({ conversationId: 'c1', isTyping: true });
+    }
+    expect(socket.to).toHaveBeenCalledTimes(120);
+
+    socket.handlers.typing({ conversationId: 'c1', isTyping: false });
+    expect(socket.to).toHaveBeenCalledTimes(120);
+  });
+
   it('ignores typing from a guest or without a conversation id', async () => {
     const { connect } = await boot();
     const guest = fakeSocket({});
@@ -769,5 +828,78 @@ describe('redis adapter', () => {
       '[socket.io] Redis adapter unavailable, running single-instance:',
       expect.any(Error)
     );
+  });
+});
+
+describe('session sweep', () => {
+  it('closes sockets whose session became inactive and contains lookup errors', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+    const { connect } = await boot();
+    const active = fakeSocket({ userId: 'u1', sessionId: 's1' });
+    const revoked = fakeSocket({ userId: 'u2', sessionId: 's2' });
+    const failing = fakeSocket({ userId: 'u3', sessionId: 's3' });
+    const guest = fakeSocket({});
+    connect(active);
+    connect(revoked);
+    connect(failing);
+    connect(guest);
+
+    boundary.hasActiveSession.mockImplementation(async (decoded: { sid: string }) => {
+      if (decoded.sid === 's2') return false;
+      if (decoded.sid === 's3') throw new Error('session store down');
+      return true;
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(boundary.hasActiveSession).toHaveBeenCalledWith({ userId: 'u1', sid: 's1' });
+    expect(active.disconnect).not.toHaveBeenCalled();
+    expect(revoked.disconnect).toHaveBeenCalledWith(true);
+    expect(failing.disconnect).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      '[socket.io] session sweep failed:',
+      expect.objectContaining({ message: 'session store down' })
+    );
+
+    // A socket that disconnected itself is no longer checked.
+    active.handlers.disconnect();
+    boundary.hasActiveSession.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(boundary.hasActiveSession).toHaveBeenCalledTimes(1);
+    expect(boundary.hasActiveSession).toHaveBeenCalledWith({ userId: 'u3', sid: 's3' });
+  });
+
+  it('prunes expired member send windows and keeps fresh ones', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+    const { connect } = await boot();
+    const socket = fakeSocket({ userId: 'u1', sessionId: 's1' });
+    connect(socket);
+    socket.join('conv_c1');
+    serviceDb.chatConversation.findUnique.mockResolvedValue(null);
+
+    // Start a send window at t=59s so the t=60s sweep keeps it (age 1s) and
+    // the t=180s sweep removes it (age 61s).
+    await vi.advanceTimersByTimeAsync(59_000);
+    for (let index = 0; index < 30; index += 1) {
+      await socket.handlers.send_message({ conversationId: 'c1', text: `m${index}` });
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'blocked' });
+    expect(socket.emit).toHaveBeenCalledWith('message_error', {
+      message: 'You are sending messages too quickly.',
+    });
+    socket.emit.mockClear();
+
+    // At t=119s the existing window is 60s old, so this send resets it.
+    await vi.advanceTimersByTimeAsync(59_000);
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'fresh' });
+    expect(socket.emit).not.toHaveBeenCalledWith('message_error', expect.anything());
+
+    // Sweeps at t=120s (age 1s, kept) and t=180s (age 61s, pruned).
+    await vi.advanceTimersByTimeAsync(61_000);
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'allowed' });
+    expect(socket.emit).not.toHaveBeenCalledWith('message_error', expect.anything());
   });
 });

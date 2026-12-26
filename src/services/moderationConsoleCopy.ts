@@ -22,8 +22,6 @@ const en = {
   email: 'Email',
   password: 'Password',
   continue: 'Continue',
-  mfaLabel: 'Authenticator or recovery code',
-  verifySignIn: 'Verify and sign in',
   tabsNewest: 'Newest',
   tabsUnread: 'Unread',
   tabsUrgent: 'Urgent',
@@ -113,11 +111,7 @@ const en = {
   couldNotLoadEvidence: 'Could not load evidence (HTTP {status}).',
   couldNotSignOut: 'Could not sign out (HTTP {status}).',
   loginChecking: 'Checking…',
-  mfaNotEnrolled: 'MFA is not enrolled for this account. Ask an operator to enroll it.',
   signInFailed: 'Sign-in failed.',
-  enterCode: 'Enter the code from your authenticator app.',
-  verifying: 'Verifying…',
-  verificationFailed: 'Verification failed.',
   unreachable: 'Could not reach the server. Check the connection and try again.',
 } as const;
 
@@ -136,8 +130,6 @@ const fa: ConsoleStrings = {
   email: 'ایمیل',
   password: 'گذرواژه',
   continue: 'ادامه',
-  mfaLabel: 'کد authenticator یا بازیابی',
-  verifySignIn: 'تأیید و ورود',
   tabsNewest: 'جدیدترین',
   tabsUnread: 'نخوانده',
   tabsUrgent: 'فوری',
@@ -227,11 +219,7 @@ const fa: ConsoleStrings = {
   couldNotLoadEvidence: 'شواهد بارگذاری نشد (HTTP {status}).',
   couldNotSignOut: 'خروج انجام نشد (HTTP {status}).',
   loginChecking: 'در حال بررسی…',
-  mfaNotEnrolled: 'MFA برای این حساب ثبت نشده است. از اپراتور بخواهید آن را ثبت کند.',
   signInFailed: 'ورود ناموفق بود.',
-  enterCode: 'کد را از برنامهٔ authenticator وارد کنید.',
-  verifying: 'در حال تأیید…',
-  verificationFailed: 'تأیید ناموفق بود.',
   unreachable: 'سرور در دسترس نیست. اتصال را بررسی کنید و دوباره تلاش کنید.',
 };
 
@@ -247,8 +235,6 @@ const sv: ConsoleStrings = {
   email: 'E-post',
   password: 'Lösenord',
   continue: 'Fortsätt',
-  mfaLabel: 'Authenticator- eller återställningskod',
-  verifySignIn: 'Verifiera och logga in',
   tabsNewest: 'Senaste',
   tabsUnread: 'Olästa',
   tabsUrgent: 'Brådskande',
@@ -338,11 +324,7 @@ const sv: ConsoleStrings = {
   couldNotLoadEvidence: 'Kunde inte läsa in bevis (HTTP {status}).',
   couldNotSignOut: 'Kunde inte logga ut (HTTP {status}).',
   loginChecking: 'Kontrollerar…',
-  mfaNotEnrolled: 'MFA är inte registrerat för kontot. Be en operatör registrera det.',
   signInFailed: 'Inloggningen misslyckades.',
-  enterCode: 'Ange koden från authenticatorappen.',
-  verifying: 'Verifierar…',
-  verificationFailed: 'Verifieringen misslyckades.',
   unreachable: 'Kunde inte nå servern. Kontrollera anslutningen och försök igen.',
 };
 

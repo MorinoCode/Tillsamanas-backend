@@ -5,7 +5,7 @@
 #   2. newest backups/*.dump.enc (verified, decrypted, restored) — or, when no
 #      backup exists, a fresh migrated database explicitly labelled SNAPSHOT=seeded;
 #   3. `prisma migrate deploy` -> `migrate status` with no pending migration;
-#   4. `prisma migrate diff --from-url ... --exit-code` -> zero drift;
+#   4. `prisma migrate diff --from-schema-datasource ... --exit-code` -> zero drift;
 #   5. a read/write smoke on a real table;
 #   6. teardown, asserted.
 #
@@ -41,6 +41,7 @@ PORT="${MIGRATION_GATE_PORT:-4217}"
 IMAGE="${MIGRATION_GATE_IMAGE:-postgres:16-alpine}"
 CONTAINER="${MIGRATION_GATE_CONTAINER:-tillsamanas-migration-gate-$RANDOM}"
 DUMP_TMP=""
+ENV_FILE=""
 PROBE_DIR=""
 SNAPSHOT_KIND=""
 STARTED=0
@@ -75,6 +76,9 @@ cleanup() {
   if [[ -n "$DUMP_TMP" ]]; then
     rm -f "$DUMP_TMP"
   fi
+  if [[ -n "$ENV_FILE" ]]; then
+    rm -f "$ENV_FILE"
+  fi
   if [[ -n "$PROBE_DIR" ]]; then
     rm -rf "$PROBE_DIR"
   fi
@@ -86,10 +90,16 @@ psql_gate() {
   docker exec -i "$CONTAINER" psql -U "$PG_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 "$@"
 }
 
+# Keep the disposable database password out of docker argv. The 0600 env
+# file is readable only by this gate user and removed by cleanup().
+ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/tillsamanas-migrate-env.XXXXXX")"
+chmod 600 "$ENV_FILE"
+printf 'POSTGRES_PASSWORD=%s\n' "$PASSWORD" > "$ENV_FILE"
+
 log "starting disposable PostgreSQL on 127.0.0.1:${PORT}"
 docker run -d --rm --name "$CONTAINER" \
   -e POSTGRES_USER="$PG_USER" \
-  -e POSTGRES_PASSWORD="$PASSWORD" \
+  --env-file "$ENV_FILE" \
   -e POSTGRES_DB="$DB_NAME" \
   -p "127.0.0.1:${PORT}:5432" \
   "$IMAGE" >/dev/null \
@@ -184,8 +194,10 @@ if grep -qi "not yet been applied" <<<"$STATUS"; then
 fi
 
 log "checking schema drift (migrations vs schema.prisma)"
+# The scratch URL is passed only through the process environment; the Prisma
+# process argv must never carry the password-bearing URL.
 if ! DIFF="$(DATABASE_URL="$SCRATCH_URL" npx prisma migrate diff \
-  --from-url "$SCRATCH_URL" \
+  --from-schema-datasource prisma/schema.prisma \
   --to-schema-datamodel prisma/schema.prisma \
   --exit-code 2>&1)"; then
   printf '%s\n' "$DIFF"

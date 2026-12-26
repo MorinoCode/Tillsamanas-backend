@@ -7,6 +7,7 @@ import {
 import { appealPage } from '../../services/moderationPages';
 import { isLanguage, type Language } from '../../services/lang';
 import { verifyAppealToken } from '../../services/appealTokens';
+import { emailTokenHash } from '../../services/emailTokens';
 
 function requestedLanguage(value: unknown): Language | null {
   return isLanguage(value) ? value : null;
@@ -48,6 +49,7 @@ export const AppealsController = {
         select: {
           id: true,
           name: true,
+          email: true,
           locale: true,
           deletedAt: true,
           suspendedAt: true,
@@ -55,13 +57,20 @@ export const AppealsController = {
           suspensionReason: true,
         },
       });
+      // Verify ownership and address binding before exposing suspension state,
+      // so a deleted account or a stale/forged email hash returns 404 invalid
+      // rather than leaking whether the account is currently suspended.
+      if (!user || user.deletedAt || !user.email || claim.emailHash !== emailTokenHash(user.email)) {
+        return res
+          .status(404)
+          .type('html')
+          .send(appealPage({ lang: requested ?? 'en', token: '', state: 'invalid' }));
+      }
       // Links created before the email carried `lang`, and links a member edits
       // by hand, still open in their own language instead of defaulting to English.
-      const lang = requested ?? (isLanguage(user?.locale) ? user.locale : 'en');
+      const lang = requested ?? (isLanguage(user.locale) ? user.locale : 'en');
       const now = Date.now();
       if (
-        !user ||
-        user.deletedAt ||
         !user.suspendedAt ||
         (user.suspendedUntil && user.suspendedUntil.getTime() <= now)
       ) {
@@ -69,6 +78,13 @@ export const AppealsController = {
           .status(409)
           .type('html')
           .send(appealPage({ lang, token, state: 'not_suspended' }));
+      }
+      // A newer suspension episode invalidates links issued for an earlier one.
+      if (claim.suspendedAt !== user.suspendedAt.getTime()) {
+        return res
+          .status(404)
+          .type('html')
+          .send(appealPage({ lang, token: '', state: 'invalid' }));
       }
 
       // The capability token persists across reloads and browser sessions. The
@@ -130,12 +146,49 @@ export const AppealsController = {
             message: 'Appeal message must be 10-2000 characters',
           });
         }
-        // Keep what the member wrote and focus the one field that failed. The
-        // server repeats the check because a client can bypass minlength.
+        // Keep what the member wrote and preserve the suspension context on the
+        // re-rendered form so the member still sees their name and reason.
+        const claim = verifyAppealToken(token);
+        const contextUser = claim
+          ? await prisma.user.findUnique({
+              where: { id: claim.userId },
+              select: {
+                name: true,
+                email: true,
+                deletedAt: true,
+                suspendedAt: true,
+                suspendedUntil: true,
+                suspensionReason: true,
+              },
+            })
+          : null;
+        const validContext =
+          claim &&
+          contextUser &&
+          !contextUser.deletedAt &&
+          contextUser.email &&
+          claim.emailHash === emailTokenHash(contextUser.email) &&
+          contextUser.suspendedAt &&
+          claim.suspendedAt === contextUser.suspendedAt.getTime()
+            ? {
+                name: contextUser.name,
+                reason: contextUser.suspensionReason,
+                until: contextUser.suspendedUntil,
+              }
+            : {};
         return res
           .status(400)
           .type('html')
-          .send(appealPage({ lang, token, state: 'form', formError: true, message }));
+          .send(
+            appealPage({
+              lang,
+              token,
+              ...validContext,
+              state: 'form',
+              formError: true,
+              message,
+            })
+          );
       }
 
       const result = await submitAppeal({ token, message });

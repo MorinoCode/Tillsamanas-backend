@@ -16,9 +16,18 @@ export const updateProfileSchema = z.object({
   emailNotifications: z.boolean().optional(),
   eventReminders: z.boolean().optional(),
   locale: z.enum(['fa', 'sv', 'en']).optional(),
-  // Not `.url()`: older rows may hold a relative asset path, and a stricter
-  // rule would reject any profile save for those users.
-  avatarUrl: z.string().trim().min(1).max(2000).optional()
+  // Reject javascript:/data:/protocol-relative URLs while allowing local /assets and http(s) URLs.
+  avatarUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .refine(
+      (value) => (value.startsWith('/') && !value.startsWith('//')) || /^https?:\/\//.test(value),
+      { message: 'avatarUrl must be an http(s) URL or a local path' }
+    )
+    .optional(),
+  onboardingCompleted: z.boolean().optional(),
 });
 
 export const hostReviewSchema = z.object({

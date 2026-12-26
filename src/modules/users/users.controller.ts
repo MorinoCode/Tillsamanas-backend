@@ -1,4 +1,5 @@
 import { discoveryMethods } from './users.discovery.controller';
+import { followMethods } from './users.follows';
 import { profileMethods } from './users.profile.controller';
 import { safetyMethods } from './users.safety.controller';
 
@@ -20,4 +21,7 @@ export const UsersController = {
   blockUser: safetyMethods.blockUser,
   unblockUser: safetyMethods.unblockUser,
   listBlocks: safetyMethods.listBlocks,
+  followHost: followMethods.followHost,
+  unfollowHost: followMethods.unfollowHost,
+  listFollowing: followMethods.listFollowing,
 };

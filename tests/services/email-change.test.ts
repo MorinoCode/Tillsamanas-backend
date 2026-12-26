@@ -7,12 +7,20 @@ vi.mock('../../src/db/prisma', async () => ({
 
 const boundary = vi.hoisted(() => ({
   enqueueEmail: vi.fn(),
+  kickEmailOutbox: vi.fn(),
   recordSecurityEvent: vi.fn(),
 }));
 
-vi.mock('../../src/services/emailOutbox', () => ({
-  enqueueEmail: boundary.enqueueEmail,
-}));
+vi.mock('../../src/services/emailOutbox', async () => {
+  const actual = await vi.importActual<typeof import('../../src/services/emailOutbox')>(
+    '../../src/services/emailOutbox'
+  );
+  return {
+    ...actual,
+    enqueueEmail: boundary.enqueueEmail,
+    kickEmailOutbox: boundary.kickEmailOutbox,
+  };
+});
 vi.mock('../../src/services/securityAudit', () => ({
   recordSecurityEvent: boundary.recordSecurityEvent,
 }));
@@ -32,6 +40,7 @@ function input(overrides: Record<string, unknown> = {}): any {
     userId: 'user-1',
     oldEmail: 'old@example.test',
     newEmail: 'new@example.test',
+    verifiedPasswordHash: 'hash:correct',
     lang: 'en' as const,
     locale: 'en',
     ip: '127.0.0.1',
@@ -60,9 +69,15 @@ function requestRow(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   resetServiceDb();
-  boundary.enqueueEmail.mockReset().mockResolvedValue(undefined);
+  boundary.enqueueEmail.mockReset().mockResolvedValue(true);
+  boundary.kickEmailOutbox.mockReset();
   boundary.recordSecurityEvent.mockReset().mockResolvedValue(undefined);
   serviceDb.user.findFirst.mockResolvedValue(null);
+  serviceDb.user.findUnique.mockResolvedValue({
+    email: 'old@example.test',
+    password: 'hash:correct',
+    deletedAt: null,
+  });
   serviceDb.emailChangeRequest.deleteMany.mockResolvedValue({ count: 0 });
   serviceDb.emailChangeRequest.create.mockResolvedValue({ id: 'req-1' });
   serviceDb.emailChangeRequest.findFirst.mockResolvedValue(null);
@@ -103,10 +118,23 @@ describe('requestEmailChange', () => {
     );
   });
 
-  it('creates a request with hashed one-time tokens and queues both confirmations', async () => {
+  it('creates a request with hashed one-time tokens and queues both confirmations in its transaction', async () => {
+    const events: string[] = [];
+    const tx = {
+      $queryRaw: vi.fn(async () => [{ locked: true }]),
+      user: serviceDb.user,
+      emailChangeRequest: serviceDb.emailChangeRequest,
+    };
+    serviceDb.$transaction.mockImplementation(async (work: (client: unknown) => unknown) => {
+      const result = await work(tx);
+      events.push('commit');
+      return result;
+    });
+    boundary.kickEmailOutbox.mockImplementation(() => events.push('kick'));
+
     await expect(requestEmailChange(input())).resolves.toEqual({ outcome: 'created' });
 
-    expect(serviceDb.$queryRaw).toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalled();
     expect(serviceDb.emailChangeRequest.deleteMany).toHaveBeenCalledWith({
       where: expect.objectContaining({
         OR: expect.arrayContaining([{ userId: 'user-1' }]),
@@ -130,7 +158,8 @@ describe('requestEmailChange', () => {
         to: 'old@example.test',
         kind: 'security_email_change_old',
         dedupeKey: 'email-change-old:req-1',
-      })
+      }),
+      { client: tx }
     );
     expect(boundary.enqueueEmail).toHaveBeenNthCalledWith(
       2,
@@ -138,8 +167,10 @@ describe('requestEmailChange', () => {
         to: 'new@example.test',
         kind: 'security_email_change_new',
         dedupeKey: 'email-change-new:req-1',
-      })
+      }),
+      { client: tx }
     );
+    expect(events).toEqual(['commit', 'kick']);
     expect(boundary.recordSecurityEvent).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: { outcome: 'created' } })
     );
@@ -152,11 +183,32 @@ describe('requestEmailChange', () => {
 
     expect(boundary.enqueueEmail).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ locale: 'sv' })
+      expect.objectContaining({ locale: 'sv' }),
+      { client: serviceDb }
     );
     expect(boundary.enqueueEmail).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ locale: 'sv' })
+      expect.objectContaining({ locale: 'sv' }),
+      { client: serviceDb }
+    );
+  });
+
+  it('ignores a request when the account was erased or its credentials changed during the check', async () => {
+    const states = [
+      null,
+      { email: 'old@example.test', password: 'hash:correct', deletedAt: new Date() },
+      { email: 'other@example.test', password: 'hash:correct', deletedAt: null },
+      { email: 'old@example.test', password: 'hash:rotated', deletedAt: null },
+    ];
+    for (const state of states) {
+      serviceDb.user.findUnique.mockResolvedValueOnce(state);
+      await expect(requestEmailChange(input())).resolves.toEqual({ outcome: 'ignored' });
+    }
+    expect(serviceDb.emailChangeRequest.create).not.toHaveBeenCalled();
+    expect(boundary.enqueueEmail).not.toHaveBeenCalled();
+    expect(boundary.kickEmailOutbox).not.toHaveBeenCalled();
+    expect(boundary.recordSecurityEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: { outcome: 'ignored', reason: 'stale_state' } })
     );
   });
 
@@ -164,6 +216,7 @@ describe('requestEmailChange', () => {
     serviceDb.$transaction.mockRejectedValue({ code: 'P2002' });
 
     await expect(requestEmailChange(input())).resolves.toEqual({ outcome: 'ignored' });
+    expect(boundary.kickEmailOutbox).not.toHaveBeenCalled();
     expect(boundary.recordSecurityEvent).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: { outcome: 'ignored', reason: 'race' } })
     );
@@ -174,16 +227,39 @@ describe('requestEmailChange', () => {
     serviceDb.$transaction.mockRejectedValue(failure);
 
     await expect(requestEmailChange(input())).rejects.toBe(failure);
+    expect(boundary.kickEmailOutbox).not.toHaveBeenCalled();
   });
 
-  it('keeps the durable request when the confirmation queue is down', async () => {
-    boundary.enqueueEmail.mockRejectedValue(new Error('queue down'));
+  it('rolls back the request when a confirmation cannot be queued', async () => {
+    const failure = new Error('queue down');
+    boundary.enqueueEmail.mockRejectedValue(failure);
 
-    await expect(requestEmailChange(input())).resolves.toEqual({ outcome: 'created' });
-    expect(console.error).toHaveBeenCalledWith(
-      '[security] email-change confirmation could not be queued:',
-      'queue down'
+    await expect(requestEmailChange(input())).rejects.toBe(failure);
+    expect(boundary.enqueueEmail).toHaveBeenCalledTimes(1);
+    expect(boundary.enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'security_email_change_old' }),
+      { client: serviceDb }
     );
+    expect(boundary.kickEmailOutbox).not.toHaveBeenCalled();
+    expect(boundary.recordSecurityEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not start the drain when the transaction fails after queueing', async () => {
+    const failure = new Error('commit failed');
+    serviceDb.$transaction.mockImplementation(async (work: (client: unknown) => unknown) => {
+      await work(serviceDb);
+      throw failure;
+    });
+
+    await expect(requestEmailChange(input())).rejects.toBe(failure);
+    expect(boundary.enqueueEmail).toHaveBeenCalledTimes(2);
+    expect(boundary.enqueueEmail).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ kind: 'security_email_change_new' }),
+      { client: serviceDb }
+    );
+    expect(boundary.kickEmailOutbox).not.toHaveBeenCalled();
+    expect(boundary.recordSecurityEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -251,6 +327,24 @@ describe('confirmEmailChange', () => {
         revokedAt: expect.any(Date),
         previousTokenHash: null,
         replayTokenUntil: null,
+      },
+    });
+    expect(serviceDb.$queryRaw).toHaveBeenCalled();
+    expect(serviceDb.$queryRaw.mock.calls[0][1]).toBe('auth-token:user-1:PASSWORD_RESET');
+    expect(serviceDb.authToken.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-1',
+        type: 'PASSWORD_RESET',
+        usedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(serviceDb.emailOutbox.deleteMany).toHaveBeenCalledWith({
+      where: {
+        to: { equals: 'old@example.test', mode: 'insensitive' },
+        status: { in: ['PENDING', 'SENDING'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'invite_received', 'invite_accepted'] },
       },
     });
     expect(boundary.enqueueEmail).toHaveBeenCalledWith(

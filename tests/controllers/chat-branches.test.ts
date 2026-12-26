@@ -53,7 +53,7 @@ describe('chat branch behaviour', () => {
       message({ id: 'm1', senderId: 'u2', text: 'One', createdAt: new Date('2026-12-06T12:01:00.000Z') }),
     ]);
     prismaMock.message.updateMany.mockResolvedValue({ count: 2 });
-    prismaMock.block.findFirst.mockResolvedValue(null);
+    prismaMock.block.findMany.mockResolvedValue([]);
 
     const res = await request(app)
       .get('/api/v1/chat/conversations/c1/messages?limit=2')

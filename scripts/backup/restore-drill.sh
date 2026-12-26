@@ -23,11 +23,16 @@ if [[ -z "${RESTORE_DATABASE_URL:-}" || -z "$BACKUP" ]]; then
   exit 2
 fi
 RESTORE_URL="$(database_url_for_pg "$RESTORE_DATABASE_URL")"
+# Keep the password out of psql/pg_restore arguments; pg_run_with_password
+# passes it through PGPASSWORD for the duration of the drill.
+PG_PASSWORD="$(database_url_password "$RESTORE_DATABASE_URL")"
+RESTORE_URL="$(database_url_without_password "$RESTORE_URL")"
 RESTORE_DB_NAME="${RESTORE_URL##*/}"
 RESTORE_DB_NAME="${RESTORE_DB_NAME%%\?*}"
 PROD_URL=""
 if [[ -n "${DATABASE_URL:-}" ]]; then
   PROD_URL="$(database_url_for_pg "$DATABASE_URL")"
+  PROD_URL="$(database_url_without_password "$PROD_URL")"
 fi
 if [[ "${DATABASE_URL:-}" == "$RESTORE_DATABASE_URL" || "$PROD_URL" == "$RESTORE_URL" ]]; then
   echo "Refusing to restore over DATABASE_URL. Use a separate drill database." >&2
@@ -160,17 +165,17 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$KEY_FILE" \
   -in "$BACKUP" -out "$TMP"
 
 echo "[drill] restoring into disposable database"
-"$PSQL" "$RESTORE_URL" -v ON_ERROR_STOP=1 -c \
+pg_run_with_password "$PSQL" "$RESTORE_URL" -v ON_ERROR_STOP=1 -c \
   "DROP SCHEMA IF EXISTS public CASCADE;" >/dev/null
 # The dump owns CREATE SCHEMA public, so restore pre-data first, then install
 # pg_trgm before post-data creates the GIN indexes that depend on it.
-"$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=pre-data \
+pg_run_with_password "$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=pre-data \
   --dbname="$RESTORE_URL" "$TMP"
-"$PSQL" "$RESTORE_URL" -v ON_ERROR_STOP=1 -c \
+pg_run_with_password "$PSQL" "$RESTORE_URL" -v ON_ERROR_STOP=1 -c \
   "CREATE EXTENSION IF NOT EXISTS pg_trgm;" >/dev/null
-"$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=data \
+pg_run_with_password "$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=data \
   --dbname="$RESTORE_URL" "$TMP"
-"$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=post-data \
+pg_run_with_password "$PG_RESTORE" --no-owner --no-acl --exit-on-error --section=post-data \
   --dbname="$RESTORE_URL" "$TMP"
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -180,7 +185,7 @@ mkdir -p "$REPORT_DIR"
 umask 077
 
 sqlval() {
-  "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -c "$1"
+  pg_run_with_password "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -c "$1"
 }
 
 FAILED=0
@@ -201,7 +206,7 @@ expect_eq() {
   echo ""
 
   echo "== row counts =="
-  "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -c \
+  pg_run_with_password "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -c \
     "SELECT 'User', count(*) FROM \"User\" UNION ALL SELECT 'Session', count(*) FROM \"Session\" UNION ALL SELECT 'AuthToken', count(*) FROM \"AuthToken\" UNION ALL SELECT 'Event', count(*) FROM \"Event\" UNION ALL SELECT 'EventAttendee', count(*) FROM \"EventAttendee\" UNION ALL SELECT 'ChatConversation', count(*) FROM \"ChatConversation\" UNION ALL SELECT 'Message', count(*) FROM \"Message\" UNION ALL SELECT 'Report', count(*) FROM \"Report\" UNION ALL SELECT 'ModerationAction', count(*) FROM \"ModerationAction\" UNION ALL SELECT 'EmailOutbox', count(*) FROM \"EmailOutbox\" UNION ALL SELECT 'Moderator', count(*) FROM \"Moderator\" UNION ALL SELECT 'ModeratorSession', count(*) FROM \"ModeratorSession\" UNION ALL SELECT 'ModeratorMfaChallenge', count(*) FROM \"ModeratorMfaChallenge\" UNION ALL SELECT 'ModeratorAuthEvent', count(*) FROM \"ModeratorAuthEvent\";"
   echo ""
 
@@ -222,12 +227,12 @@ expect_eq() {
   echo ""
 
   echo "== content checksums =="
-  "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -f "$MANIFEST_QUERY"
+  pg_run_with_password "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -f "$MANIFEST_QUERY"
   echo ""
 
   echo "== source/restore manifest comparison =="
   RESTORED_MANIFEST="$(mktemp "${TMPDIR:-/tmp}/tillsamanas-restored-manifest.XXXXXX")"
-  "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -f "$MANIFEST_QUERY" > "$RESTORED_MANIFEST"
+  pg_run_with_password "$PSQL" "$RESTORE_URL" -At -v ON_ERROR_STOP=1 -f "$MANIFEST_QUERY" > "$RESTORED_MANIFEST"
   if [[ -r "$BACKUP.manifest" ]]; then
     if diff -u "$BACKUP.manifest" "$RESTORED_MANIFEST"; then
       echo "CHECKSUM_MATCH"

@@ -22,6 +22,7 @@ UPLOADS_DIR="${UPLOADS_DIR:-$ROOT/uploads}"
 UPLOADS_ARCHIVE=""
 UPLOADS_MANIFEST=""
 PG_URL=""
+PG_PASSWORD=""
 PG_SCHEMA="${PG_SCHEMA:-public}"
 SNAPSHOT_PID=""
 SNAPSHOT_FILE=""
@@ -33,7 +34,11 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
   exit 2
 fi
 # Keep sslmode and other libpq parameters; drop Prisma-only query parameters.
+# The password is removed from the URL passed to psql/pg_dump and supplied
+# through PGPASSWORD so it never appears in process arguments.
 PG_URL="$(database_url_for_pg "$DATABASE_URL")"
+PG_PASSWORD="$(database_url_password "$DATABASE_URL")"
+PG_URL="$(database_url_without_password "$PG_URL")"
 if [[ "${BACKUP_REQUIRE_OFFSITE:-0}" == "1" && -z "${BACKUP_S3_URI:-}" ]]; then
   echo "BACKUP_S3_URI is required when BACKUP_REQUIRE_OFFSITE=1: local-only backups do not survive host loss." >&2
   exit 2
@@ -96,7 +101,7 @@ trap cleanup_partial EXIT
 echo "[backup] exporting consistent PostgreSQL snapshot"
 SNAPSHOT_FILE="$(mktemp "$OUT_DIR/.snapshot.XXXXXX")"
 (
-  "$PSQL" "$PG_URL" -qAt -v ON_ERROR_STOP=1 <<'SQL'
+  pg_run_with_password "$PSQL" "$PG_URL" -qAt -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 SELECT pg_export_snapshot();
 SELECT pg_sleep(3600);
@@ -118,7 +123,7 @@ if [[ -z "$SNAPSHOT" ]]; then
 fi
 
 echo "[backup] dumping database at snapshot $SNAPSHOT"
-"$PG_DUMP" "$PG_URL" --schema="$PG_SCHEMA" --format=custom --no-owner --no-acl \
+pg_run_with_password "$PG_DUMP" "$PG_URL" --schema="$PG_SCHEMA" --format=custom --no-owner --no-acl \
   --snapshot="$SNAPSHOT" --file="$BASE"
 
 echo "[backup] verifying archive structure"
@@ -126,7 +131,7 @@ echo "[backup] verifying archive structure"
 
 echo "[backup] recording manifest from the same snapshot"
 MANIFEST="$BASE.enc.manifest"
-"$PSQL" "$PG_URL" -qAt -v ON_ERROR_STOP=1 \
+pg_run_with_password "$PSQL" "$PG_URL" -qAt -v ON_ERROR_STOP=1 \
   -c "BEGIN ISOLATION LEVEL REPEATABLE READ;" \
   -c "SET TRANSACTION SNAPSHOT '$SNAPSHOT';" \
   -f "$MANIFEST_QUERY" \

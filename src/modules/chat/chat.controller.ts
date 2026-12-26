@@ -121,9 +121,10 @@ export const ChatController = {
       const blockByOther = new Map<string, { blockedByMe: boolean; blockedMe: boolean }>();
       for (const block of blocks) {
         const otherId = block.blockerId === currentUserId ? block.blockedId : block.blockerId;
+        const prev = blockByOther.get(otherId) ?? { blockedByMe: false, blockedMe: false };
         blockByOther.set(otherId, {
-          blockedByMe: block.blockerId === currentUserId,
-          blockedMe: block.blockedId === currentUserId
+          blockedByMe: prev.blockedByMe || block.blockerId === currentUserId,
+          blockedMe: prev.blockedMe || block.blockedId === currentUserId
         });
       }
 
@@ -238,7 +239,7 @@ export const ChatController = {
         conversation.user1Id === currentUserId ? conversation.user2 : conversation.user1;
       const { deletedAt, ...publicParticipant } = participant;
 
-      const block = await prisma.block.findFirst({
+      const blocks = await prisma.block.findMany({
         where: {
           OR: [
             { blockerId: currentUserId, blockedId: participant.id },
@@ -247,6 +248,8 @@ export const ChatController = {
         },
         select: { blockerId: true }
       });
+      const blockedByMe = blocks.some((b) => b.blockerId === currentUserId);
+      const blockedMe = blocks.some((b) => b.blockerId === participant.id);
 
       const formattedMessages = page.map((msg) => ({
         id: msg.id,
@@ -276,9 +279,9 @@ export const ChatController = {
             conversation.invite?.event?.isDemo === true ||
             conversation.user1.isDemo ||
             conversation.user2.isDemo,
-          isBlocked: Boolean(block),
-          blockedByMe: block?.blockerId === currentUserId,
-          blockedMe: block?.blockerId === participant.id,
+          isBlocked: blockedByMe || blockedMe,
+          blockedByMe,
+          blockedMe,
           messages: formattedMessages,
           hasMore,
           nextCursor: page.length > 0 ? page[0].createdAt.toISOString() : null

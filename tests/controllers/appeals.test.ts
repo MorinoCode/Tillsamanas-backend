@@ -20,11 +20,58 @@ describe('appeals', () => {
     expect(live.status).toBe(409);
   });
 
+  it('rejects a link bound to a previous address, missing address or suspension episode', async () => {
+    const active = user({ suspendedAt: NOW, suspendedUntil: null });
+    prismaMock.user.findUnique.mockResolvedValue(active);
+    const oldEmail = await request(app).get(
+      `/api/v1/appeals?token=${appealToken('u1', 'old@example.test', NOW)}`
+    );
+    expect(oldEmail.status).toBe(404);
+    expect(oldEmail.type).toBe('text/html');
+
+    const oldEpisode = await request(app).get(
+      `/api/v1/appeals?token=${appealToken('u1', 'u1@example.test', new Date(NOW.getTime() - 60_000))}`
+    );
+    expect(oldEpisode.status).toBe(404);
+
+    prismaMock.user.findUnique.mockResolvedValue({ ...active, email: null });
+    const noEmail = await request(app).get(`/api/v1/appeals?token=${appealToken('u1')}`);
+    expect(noEmail.status).toBe(404);
+
+    prismaMock.user.findUnique.mockResolvedValue(active);
+    const stale = await request(app)
+      .post('/api/v1/appeals')
+      .set('Accept', 'application/json')
+      .send({
+        token: appealToken('u1', 'old@example.test', NOW),
+        message: 'A sufficiently long appeal message.',
+      });
+    expect(stale.status).toBe(404);
+    expect(stale.body.code).toBe('INVALID');
+
+    const staleEpisode = await request(app)
+      .post('/api/v1/appeals')
+      .set('Accept', 'application/json')
+      .send({
+        token: appealToken('u1', 'u1@example.test', new Date(NOW.getTime() - 60_000)),
+        message: 'A sufficiently long appeal message.',
+      });
+    expect(staleEpisode.status).toBe(404);
+
+    prismaMock.user.findUnique.mockResolvedValue({ ...active, email: null });
+    const noEmailSubmit = await request(app)
+      .post('/api/v1/appeals')
+      .set('Accept', 'application/json')
+      .send({ token: appealToken('u1'), message: 'A sufficiently long appeal message.' });
+    expect(noEmailSubmit.status).toBe(404);
+    expect(prismaMock.moderationAppeal.create).not.toHaveBeenCalled();
+  });
+
   it('falls back to English when the member or saved locale is not usable', async () => {
     const token = appealToken('u1');
     prismaMock.user.findUnique.mockResolvedValueOnce(null);
     const missing = await request(app).get(`/api/v1/appeals?token=${token}`);
-    expect(missing.status).toBe(409);
+    expect(missing.status).toBe(404);
     expect(missing.type).toBe('text/html');
 
     prismaMock.user.findUnique.mockResolvedValueOnce(
@@ -109,6 +156,34 @@ describe('appeals', () => {
     expect(json.status).toBe(400);
     expect(json.body.success).toBe(false);
     expect(json.body.code).toBe('INVALID_MESSAGE');
+  });
+
+  it('re-renders an invalid message with the full suspension context and without a token', async () => {
+    const token = appealToken('u1');
+    prismaMock.user.findUnique.mockResolvedValue(
+      user({
+        email: 'u1@example.test',
+        suspendedAt: NOW,
+        suspendedUntil: future(60),
+        suspensionReason: 'spam',
+      })
+    );
+    const withContext = await request(app)
+      .post('/api/v1/appeals')
+      .type('form')
+      .send({ token, message: 'short' });
+    expect(withContext.status).toBe(400);
+    expect(withContext.type).toBe('text/html');
+    expect(withContext.text).toContain('Member One');
+    expect(withContext.text).toContain('spam');
+
+    const noToken = await request(app)
+      .post('/api/v1/appeals')
+      .type('form')
+      .send({ message: 'short' });
+    expect(noToken.status).toBe(400);
+    expect(noToken.type).toBe('text/html');
+    expect(prismaMock.moderationAppeal.create).not.toHaveBeenCalled();
   });
 
   it('renders a durable pending appeal with its text and timestamp', async () => {

@@ -17,7 +17,7 @@ test-results/
 
 # runtime data and artifacts
 backups/
-uploads/
+/uploads/
 tmp/
 *.log
 

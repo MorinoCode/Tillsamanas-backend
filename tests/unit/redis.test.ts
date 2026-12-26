@@ -67,7 +67,7 @@ describe('redis lifecycle', () => {
     expect(getRedisClient()).toBeNull();
   });
 
-  it('returns null when connection fails and disconnects the half-open client', async () => {
+  it('refuses to boot when a configured connection fails and disconnects the half-open client', async () => {
     process.env.REDIS_URL = 'redis://example.test:6379';
     const failed = client({
       connect: vi.fn().mockRejectedValue(new Error('refused')),
@@ -75,12 +75,23 @@ describe('redis lifecycle', () => {
     redis.createClient.mockReturnValue(failed);
     const { initRedis, getRedisClient } = await load();
 
-    await expect(initRedis()).resolves.toBeNull();
+    await expect(initRedis()).rejects.toThrow('Redis connection failed: refused');
     expect(failed.disconnect).toHaveBeenCalled();
     expect(getRedisClient()).toBeNull();
     expect(console.error).toHaveBeenCalledWith(
-      '[redis] connection failed; continuing without shared realtime/rate-limit state'
+      '[redis] connection failed; refusing to start without shared realtime/rate-limit state: refused'
     );
+  });
+
+  it('includes a non-Error connection failure in the boot error', async () => {
+    process.env.REDIS_URL = 'redis://example.test:6379';
+    const failed = client({
+      connect: vi.fn().mockRejectedValue('offline'),
+    });
+    redis.createClient.mockReturnValue(failed);
+    const { initRedis } = await load();
+
+    await expect(initRedis()).rejects.toThrow('Redis connection failed: offline');
   });
 
   it('tolerates a disconnect that also fails', async () => {
@@ -94,7 +105,7 @@ describe('redis lifecycle', () => {
     redis.createClient.mockReturnValue(failed);
     const { initRedis } = await load();
 
-    await expect(initRedis()).resolves.toBeNull();
+    await expect(initRedis()).rejects.toThrow('Redis connection failed: refused');
   });
 
   it('falls back to disconnect when quit fails', async () => {

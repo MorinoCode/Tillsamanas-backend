@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   );
   check(
     exposed.includes('content-disposition'),
-    'CORS exposes content-disposition so a data export keeps its filename'
+    'CORS exposes content-disposition so data exports and event calendars keep their filenames'
   );
 
   // The log line is the operator's half of the correlation contract. Capture

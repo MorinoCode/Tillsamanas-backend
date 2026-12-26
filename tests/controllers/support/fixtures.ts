@@ -1,7 +1,4 @@
-import { encryptTotpSecret, hashRecoveryCodes } from '../../../src/services/moderatorMfa';
-
 const NOW = new Date('2026-12-06T12:00:00.000Z');
-export const MOD_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 
 export function user(overrides: Record<string, any> = {}): any {
   return {
@@ -211,10 +208,6 @@ export function mod(overrides: Record<string, any> = {}): any {
     name: 'Moderator',
     passwordHash: 'hash:pass',
     isActive: true,
-    mfaEnabled: true,
-    totpSecretEnc: encryptTotpSecret(MOD_SECRET),
-    recoveryCodeHashes: hashRecoveryCodes(['AAAA-BBBB']),
-    lastTotpStep: null,
     lastLoginAt: null,
     createdAt: NOW,
     ...overrides,
@@ -231,7 +224,7 @@ export function modSession(overrides: Record<string, any> = {}): any {
     idleExpiresAt: future(30),
     absoluteExpiresAt: future(480),
     revokedAt: null,
-    moderator: { isActive: true, mfaEnabled: true },
+    moderator: { isActive: true },
     ...overrides,
   };
 }

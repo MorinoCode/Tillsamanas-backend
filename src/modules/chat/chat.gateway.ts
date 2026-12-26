@@ -5,15 +5,54 @@ import { prisma } from '../../db/prisma';
 import { hasActiveSession } from '../../middlewares/auth';
 import { recordSocketAuthFailure, recordSocketDisconnect } from '../../middlewares/metrics';
 import { INSTANCE_ID } from '../../utils/instance';
+import { sanitizeString } from '../../middlewares/sanitizeInput';
 import { messageNotificationFrame } from './chat.frames';
 
 let ioInstance: SocketIOServer | null = null;
 
-// Per-socket ceiling mirroring the REST message limit (30/minute). Without it
-// the socket path was an unlimited way around the HTTP rate limiter.
+// Per-member ceilings. Keyed by member and event kind, not socket, so
+// reconnecting or opening a second socket cannot reset the budget.
 const SEND_WINDOW_MS = 60_000;
 const SEND_LIMIT = 30;
-const sendWindows = new WeakMap<Socket, { startedAt: number; count: number }>();
+const JOIN_WINDOW_MS = 60_000;
+const JOIN_LIMIT = 60;
+const TYPING_WINDOW_MS = 60_000;
+const TYPING_LIMIT = 120;
+const SESSION_SWEEP_MS = 60_000;
+type MemberRateKind = 'message' | 'join' | 'typing';
+const MEMBER_RATE_LIMITS: Record<MemberRateKind, { windowMs: number; limit: number }> = {
+  message: { windowMs: SEND_WINDOW_MS, limit: SEND_LIMIT },
+  join: { windowMs: JOIN_WINDOW_MS, limit: JOIN_LIMIT },
+  typing: { windowMs: TYPING_WINDOW_MS, limit: TYPING_LIMIT }
+};
+const memberRateWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Counts one event for a member and reports whether it is within budget. */
+function allowMemberEvent(userId: string, kind: MemberRateKind, now = Date.now()): boolean {
+  const key = `${kind}:${userId}`;
+  const { windowMs, limit } = MEMBER_RATE_LIMITS[kind];
+  const window = memberRateWindows.get(key);
+  if (!window || now - window.startedAt >= windowMs) {
+    memberRateWindows.set(key, { startedAt: now, count: 1 });
+    return true;
+  }
+  window.count += 1;
+  return window.count <= limit;
+}
+
+function pruneMemberRateWindows(now: number): void {
+  for (const [key, window] of memberRateWindows) {
+    const separator = key.indexOf(':');
+    const kind = key.slice(0, separator) as MemberRateKind;
+    if (now - window.startedAt >= MEMBER_RATE_LIMITS[kind].windowMs) {
+      memberRateWindows.delete(key);
+    }
+  }
+}
+// Authenticated sockets tracked so a periodic sweep can close sessions that
+// were revoked or expired after the handshake.
+const sessionSockets = new Map<Socket, { userId: string; sessionId: string }>();
+let sessionSweep: ReturnType<typeof setInterval> | null = null;
 
 type RedisLike = {
   duplicate: () => RedisLike & {
@@ -78,6 +117,12 @@ export async function initSocketIO(
   corsOrigin: string[],
   redisClient?: RedisLike | null
 ): Promise<SocketIOServer> {
+  // A new server instance starts from clean in-memory state; the previous
+  // sweep interval (if any) must not keep running.
+  if (sessionSweep) clearInterval(sessionSweep);
+  memberRateWindows.clear();
+  sessionSockets.clear();
+
   const io = new SocketIOServer(server, {
     cors: {
       origin: corsOrigin,
@@ -155,13 +200,30 @@ export async function initSocketIO(
       // Anonymous sockets never join this room and therefore receive no event
       // id, title or payload from a hide/restore broadcast.
       socket.join('members');
+      // The middleware sets a session id for every authenticated socket.
+      sessionSockets.set(socket, {
+        userId,
+        sessionId: socket.data.sessionId as string,
+      });
     }
 
     // Join a conversation room only if the socket's user is a participant.
     socket.on('join_conversation', async (conversationId: string, ack?: JoinAck) => {
       const reply = typeof ack === 'function' ? ack : undefined;
-      if (!conversationId || !userId) {
+      if (
+        typeof conversationId !== 'string' ||
+        !conversationId.trim() ||
+        conversationId.length > 100 ||
+        !userId
+      ) {
         reply?.({ ok: false, error: 'not_a_member' });
+        return;
+      }
+
+      // Bound join fan-out before the two database reads below. A member can
+      // join many conversations, but not unlimited times per minute.
+      if (!allowMemberEvent(userId, 'join')) {
+        reply?.({ ok: false, error: 'rate_limited' });
         return;
       }
 
@@ -198,14 +260,84 @@ export async function initSocketIO(
       socket.leave(`conv_${conversationId}`);
     });
 
+    // Event group chat room join: host or approved non-blocked attendee only.
+    socket.on('join_event_chat', async (eventId: string, ack?: JoinAck) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      if (
+        typeof eventId !== 'string' ||
+        !eventId.trim() ||
+        eventId.length > 100 ||
+        !userId
+      ) {
+        reply?.({ ok: false, error: 'not_a_member' });
+        return;
+      }
+      if (!allowMemberEvent(userId, 'join')) {
+        reply?.({ ok: false, error: 'rate_limited' });
+        return;
+      }
+      try {
+        if (!(await hasActiveSession({ userId, sid: socket.data.sessionId }))) {
+          recordSocketAuthFailure();
+          reply?.({ ok: false, error: 'session_revoked' });
+          socket.disconnect(true);
+          return;
+        }
+        const event = await prisma.event.findUnique({
+          where: { id: eventId },
+          select: { hostId: true, hiddenAt: true },
+        });
+        if (!event || event.hiddenAt) {
+          reply?.({ ok: false, error: 'not_found' });
+          return;
+        }
+        if (event.hostId !== userId) {
+          const blocked = await prisma.block.findFirst({
+            where: {
+              OR: [
+                { blockerId: userId, blockedId: event.hostId },
+                { blockerId: event.hostId, blockedId: userId },
+              ],
+            },
+            select: { id: true },
+          });
+          if (blocked) {
+            reply?.({ ok: false, error: 'not_a_member' });
+            return;
+          }
+          const attendee = await prisma.eventAttendee.findUnique({
+            where: { eventId_userId: { eventId, userId } },
+            select: { status: true },
+          });
+          if (!attendee || attendee.status !== 'APPROVED') {
+            reply?.({ ok: false, error: 'not_a_member' });
+            return;
+          }
+        }
+        socket.join(`event_chat_${eventId}`);
+        reply?.({ ok: true });
+      } catch (err) {
+        console.error('[Socket.IO join_event_chat error]:', err);
+        reply?.({ ok: false, error: 'server_error' });
+      }
+    });
+
+    socket.on('leave_event_chat', (eventId: string) => {
+      if (!eventId) return;
+      socket.leave(`event_chat_${eventId}`);
+    });
+
     // Message over WebSocket (kept for native clients). Re-sending the same
     // clientMessageId is idempotent, exactly like the REST endpoint.
     socket.on('send_message', async (data: SendMessagePayload) => {
       try {
         const senderId = socket.data.userId;
-        // Same 4000-char ceiling as the REST endpoint; the socket used to accept
-        // any frame up to the 1 MB transport limit.
-        const text = typeof data?.text === 'string' ? data.text.trim().slice(0, 4000) : '';
+        // Same 4000-char ceiling as the REST endpoint; also strip NUL/control/BiDi
+        // characters since WebSocket frames bypass Express HTTP middlewares.
+        const text =
+          typeof data?.text === 'string'
+            ? sanitizeString(data.text).trim().slice(0, 4000)
+            : '';
         if (!senderId || !data?.conversationId || !text) return;
 
         // A socket opened before logout/reset must not keep writing.
@@ -217,18 +349,11 @@ export async function initSocketIO(
           return;
         }
 
-        const now = Date.now();
-        const window = sendWindows.get(socket);
-        if (!window || now - window.startedAt >= SEND_WINDOW_MS) {
-          sendWindows.set(socket, { startedAt: now, count: 1 });
-        } else {
-          window.count += 1;
-          if (window.count > SEND_LIMIT) {
-            socket.emit('message_error', {
-              message: 'You are sending messages too quickly.'
-            });
-            return;
-          }
+        if (!allowMemberEvent(senderId, 'message')) {
+          socket.emit('message_error', {
+            message: 'You are sending messages too quickly.'
+          });
+          return;
         }
 
         if (!socket.rooms.has(`conv_${data.conversationId}`)) return;
@@ -363,6 +488,7 @@ export async function initSocketIO(
       const senderId = socket.data.userId;
       if (!senderId || !data?.conversationId) return;
       if (!socket.rooms.has(`conv_${data.conversationId}`)) return;
+      if (!allowMemberEvent(senderId, 'typing')) return;
 
       socket.to(`conv_${data.conversationId}`).emit('user_typing', {
         userId: senderId,
@@ -373,9 +499,36 @@ export async function initSocketIO(
 
     socket.on('disconnect', () => {
       // Socket.IO cleans up its rooms automatically.
+      sessionSockets.delete(socket);
       if (socket.data.userId) recordSocketDisconnect();
     });
   });
+
+  // Close sockets whose session expired or was revoked without an immediate
+  // disconnect (for example refresh-token reuse, password reset or a session
+  // deleted during account erasure). Room broadcasts never re-check the
+  // session, so this sweep bounds how long a dead session can keep receiving
+  // private events.
+  sessionSweep = setInterval(() => {
+    void (async () => {
+      const now = Date.now();
+      pruneMemberRateWindows(now);
+      for (const [socket, session] of [...sessionSockets]) {
+        let active: boolean;
+        try {
+          active = await hasActiveSession({ userId: session.userId, sid: session.sessionId });
+        } catch (error) {
+          console.error('[socket.io] session sweep failed:', error);
+          continue;
+        }
+        if (!active) {
+          sessionSockets.delete(socket);
+          socket.disconnect(true);
+        }
+      }
+    })();
+  }, SESSION_SWEEP_MS);
+  sessionSweep.unref();
 
   ioInstance = io;
   return io;

@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "migration": "20261229130000_drop_unused_mfa_webauthn",
+    "sha256": "9bb3e69ba0ee8caa2a9f5f7be0d88bd3cb15424fc29d73ebbcc8344c0b039410",
+    "reason": "Remove unused MFA and WebAuthn tables and columns per product decision",
+    "expiresAt": "2027-06-30"
+  }
+]

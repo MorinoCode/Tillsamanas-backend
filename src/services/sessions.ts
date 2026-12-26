@@ -5,6 +5,7 @@ import { config } from '../config';
 import { recordSecurityEvent } from './securityAudit';
 import { alertOps } from './emailOutbox';
 import { recordAuthReuseDetected } from './authMetrics';
+import { disconnectSessionSockets, getSocketIO } from '../modules/chat/chat.gateway';
 
 /**
  * Refresh sessions.
@@ -228,6 +229,8 @@ async function revokeOnReuse(
       sessionId: session.id,
       metadata: { reason: 'retired_token_replayed' },
     });
+    const io = getSocketIO();
+    if (io) await disconnectSessionSockets(io, session.userId, { onlySessionId: session.id });
     void alertOps(
       'Refresh token reuse detected',
       [
@@ -240,14 +243,18 @@ async function revokeOnReuse(
   return { outcome: 'reused', userId: session.userId, sessionId: session.id };
 }
 
-export async function createSession(userId: string, userAgent?: string): Promise<IssuedSession> {
+export async function createSession(
+  userId: string,
+  userAgent?: string,
+  tx?: Prisma.TransactionClient
+): Promise<IssuedSession> {
   // The id is chosen here because the token commits to it before the row is
   // written. Prisma would otherwise generate it one statement too late.
   const sessionId = randomUUID();
   const refreshToken = issueRefreshToken(sessionId, 0);
   const { expiresAt, idleExpiresAt, absoluteExpiresAt } = deadlines(new Date());
 
-  await prisma.session.create({
+  await (tx ?? prisma).session.create({
     data: {
       id: sessionId,
       userId,
@@ -398,11 +405,18 @@ export async function rotateSession(
   return revokeOnReuse(session, now);
 }
 
-export async function revokeSessionById(sessionId: string): Promise<void> {
+export async function revokeSessionById(
+  sessionId: string
+): Promise<{ userId: string; sessionId: string } | null> {
+  const session = await prisma.session.findFirst({
+    where: { id: sessionId },
+    select: { id: true, userId: true },
+  });
   await prisma.session.updateMany({
     where: { id: sessionId, revokedAt: null },
     data: revokedSessionData(),
   });
+  return session ? { userId: session.userId, sessionId: session.id } : null;
 }
 
 /**
@@ -410,24 +424,33 @@ export async function revokeSessionById(sessionId: string): Promise<void> {
  * authenticated by its MAC, so even an old generation from the same session
  * can end it; a legacy (or old-key invalid) token falls back to its hash
  * columns, which is always safe for logout because the hash must match a row.
+ * Returns the revoked session's owner so callers can close its live sockets.
  */
-export async function revokeSessionByRefresh(refreshToken: string): Promise<void> {
+export async function revokeSessionByRefresh(
+  refreshToken: string
+): Promise<{ userId: string; sessionId: string } | null> {
   const parsed = parseRefreshToken(refreshToken);
   const tokenHash = hashRefresh(refreshToken);
-  await prisma.session.updateMany({
-    where:
-      parsed.kind === 'valid'
-        ? { id: parsed.sessionId, revokedAt: null }
-        : {
-            OR: [{ tokenHash }, { previousTokenHash: tokenHash }],
-            revokedAt: null,
-          },
-    data: revokedSessionData(),
+  const where: Prisma.SessionWhereInput =
+    parsed.kind === 'valid'
+      ? { id: parsed.sessionId, revokedAt: null }
+      : {
+          OR: [{ tokenHash }, { previousTokenHash: tokenHash }],
+          revokedAt: null,
+        };
+  const session = await prisma.session.findFirst({
+    where,
+    select: { id: true, userId: true },
   });
+  await prisma.session.updateMany({ where, data: revokedSessionData() });
+  return session ? { userId: session.userId, sessionId: session.id } : null;
 }
 
-export async function revokeAllSessions(userId: string): Promise<number> {
-  const result = await prisma.session.updateMany({
+export async function revokeAllSessions(
+  userId: string,
+  tx?: Prisma.TransactionClient
+): Promise<number> {
+  const result = await (tx ?? prisma).session.updateMany({
     where: { userId, revokedAt: null },
     data: revokedSessionData(),
   });
@@ -465,9 +488,10 @@ export async function listSessions(userId: string, currentSessionId?: string) {
  */
 export async function revokeOtherSessions(
   userId: string,
-  keepSessionId: string | undefined
+  keepSessionId: string | undefined,
+  tx?: Prisma.TransactionClient
 ): Promise<number> {
-  const result = await prisma.session.updateMany({
+  const result = await (tx ?? prisma).session.updateMany({
     where: {
       userId,
       revokedAt: null,

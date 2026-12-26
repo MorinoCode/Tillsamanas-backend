@@ -181,6 +181,18 @@ describe('securityAudit', () => {
     });
   });
 
+  it('writes through a caller transaction client when provided', async () => {
+    const create = vi.fn().mockResolvedValue({});
+    await recordSecurityEvent(
+      { userId: 'u1', event: 'NEW_DEVICE' },
+      { securityEvent: { create } } as never
+    );
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: 'u1', event: 'NEW_DEVICE' }),
+    });
+    expect(prismaMocks.securityCreate).not.toHaveBeenCalled();
+  });
+
   it('never fails the caller when the audit write fails', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     prismaMocks.securityCreate.mockRejectedValue(new Error('db down'));

@@ -16,11 +16,9 @@ import { prisma } from '../../src/db/prisma';
 import { createDueEventReminders } from '../../src/services/emailOutbox';
 import { deleteTestUsers } from '../cleanup-test-users';
 import { redactPrivateVenues } from '../../src/utils/privateLocation';
-import { createEnrollment, totpCode } from '../../src/services/moderatorMfa';
 import { getModeratorClientIp, isModeratorIpAllowed } from '../../src/services/moderatorNetwork';
 import { pruneModeratorAuthEvents } from '../../src/services/moderatorAudit';
 import { pruneModeratorSessions } from '../../src/services/moderatorSessions';
-import { MFA_CHALLENGE_MAX_ATTEMPTS } from '../../src/services/moderatorMfaChallenges';
 import { generateModeratorToken } from '../../src/utils/moderatorJwt';
 
 const BASE = `${(process.env.E2E_ORIGIN || 'http://127.0.0.1:4000').replace(/\/$/, '')}/api/v1`;
@@ -114,6 +112,67 @@ async function waitForAdvisoryWaiter(baseline: number, timeoutMs = 3_000): Promi
   throw new Error('the request never waited on the event advisory lock');
 }
 
+interface RowLockWaiter {
+  pid: number;
+  query: string;
+}
+
+/** Sessions waiting on a row-level lock, with the statement each is running. */
+async function rowLockWaiters(): Promise<RowLockWaiter[]> {
+  // transactionid lock rows have database = NULL, so scope through the
+  // waiting backend's pg_stat_activity row instead of pg_locks.database.
+  const rows = await prisma.$queryRaw<Array<{ pid: number; query: string }>>`
+    SELECT DISTINCT l.pid AS pid, a.query AS query
+    FROM pg_locks l
+    JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE l.locktype IN ('transactionid', 'tuple')
+      AND NOT l.granted
+      AND a.datname = current_database()
+  `;
+  return rows.map((row) => ({ pid: Number(row.pid), query: row.query }));
+}
+
+async function waitForModeratorRowLockWaiters(
+  expected: number,
+  abortFailure: () => unknown,
+  timeoutMs = 20_000
+): Promise<RowLockWaiter[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const failure = abortFailure();
+    if (failure) throw failure;
+    const waiting = (await rowLockWaiters()).filter(
+      (row) => /"Moderator"/.test(row.query) && /FOR UPDATE/i.test(row.query)
+    );
+    if (waiting.length >= expected) return waiting;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const failure = abortFailure();
+  if (failure) throw failure;
+  throw new Error(`${expected} sessions never waited on the Moderator FOR UPDATE row lock`);
+}
+
+/** Hold the same Moderator row lock that login and create-moderator.ts take. */
+async function holdModeratorRowLock(moderatorId: string): Promise<{
+  release: () => void;
+  done: Promise<unknown>;
+}> {
+  let release!: () => void;
+  let acquired!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const locked = new Promise<void>((resolve) => (acquired = resolve));
+  const done = prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Moderator" WHERE id = ${moderatorId} FOR UPDATE`;
+      acquired();
+      await gate;
+    },
+    { timeout: 30_000 }
+  );
+  await locked;
+  return { release, done };
+}
+
 /** Hold the exact lock used by RSVP/approval/invite acceptance. */
 async function holdEventLock(eventId: string): Promise<{
   release: () => void;
@@ -164,7 +223,6 @@ async function runModeratorCli(input: {
   email: string;
   password: string;
   name: string;
-  rotateMfa?: boolean;
   failBeforeCommit?: boolean;
 }): Promise<string> {
   const env = {
@@ -173,7 +231,6 @@ async function runModeratorCli(input: {
     MODERATOR_EMAIL: input.email,
     MODERATOR_PASSWORD: input.password,
     MODERATOR_NAME: input.name,
-    MODERATOR_ROTATE_MFA: input.rotateMfa ? '1' : '',
     MODERATOR_CLI_TEST_FAIL_BEFORE_COMMIT: input.failBeforeCommit ? '1' : '',
   };
   const cwd = process.cwd();
@@ -194,8 +251,6 @@ async function runModeratorCli(input: {
     });
     return result.stdout;
   } catch (error) {
-    // stdout contains the one-time enrollment secret; inspect it only for the
-    // explicit test hook marker and never print it here.
     const detail = [
       (error as { stdout?: string }).stdout || '',
       (error as { stderr?: string }).stderr || '',
@@ -204,18 +259,107 @@ async function runModeratorCli(input: {
     if (detail.includes('injected moderator credential transaction failure')) {
       throw new Error('injected moderator credential transaction failure');
     }
-    throw new Error('moderator:create CLI failed (enrollment output withheld)');
+    throw new Error('moderator:create CLI failed');
   }
 }
 
-function parseEnrollmentOutput(output: string): { secret: string; recoveryCodes: string[] } {
-  const secret = /secret=([A-Z2-7]+)/.exec(output)?.[1];
-  const recoveryCodes = [...output.matchAll(/^\s+([A-Z2-7]{4}-[A-Z2-7]{4})\s*$/gm)].map(
-    (match) => match[1]
+/**
+ * Real PostgreSQL race: hold the Moderator row lock, queue the real operator
+ * CLI rotation first and a login with the current (soon stale) password
+ * second. The CLI commits the new hash first; the login's locked re-read must
+ * reject its old-password snapshot as `credential_changed` without creating a
+ * session.
+ */
+async function raceModeratorLoginWithPasswordRotation(input: {
+  moderatorId: string;
+  email: string;
+  stalePassword: string;
+  rotatedPassword: string;
+  name: string;
+}): Promise<void> {
+  const beforeRace = await prisma.moderator.findUniqueOrThrow({
+    where: { id: input.moderatorId },
+    select: { passwordHash: true },
+  });
+  const credentialChangedAuditsBeforeRace = await prisma.moderatorAuthEvent.count({
+    where: { email: input.email, event: 'LOGIN_FAILED', reason: 'credential_changed' },
+  });
+
+  const rowLock = await holdModeratorRowLock(input.moderatorId);
+  let rotationOutput = '';
+  let rotationFailure: unknown = null;
+  const rotation = runModeratorCli({
+    email: input.email,
+    password: input.rotatedPassword,
+    name: input.name,
+  }).then(
+    (output) => {
+      rotationOutput = output;
+    },
+    (error) => {
+      rotationFailure = error;
+    }
   );
-  assert.ok(secret, 'CLI output did not contain a TOTP secret');
-  assert.equal(recoveryCodes.length, 10, 'CLI output did not contain ten recovery codes');
-  return { secret, recoveryCodes };
+  try {
+    // Both waiters must be in the explicit Moderator FOR UPDATE statement.
+    await waitForModeratorRowLockWaiters(1, () => rotationFailure, 20_000);
+    const staleLoginPending = call('/moderation/auth/login', {
+      method: 'POST',
+      body: { email: input.email, password: input.stalePassword },
+    });
+    await waitForModeratorRowLockWaiters(2, () => rotationFailure, 15_000);
+    rowLock.release();
+    await rowLock.done;
+    const staleLogin = await staleLoginPending;
+    await rotation;
+    if (rotationFailure) throw rotationFailure;
+    assert.match(rotationOutput, /Moderator ready/);
+    assert.equal(staleLogin.status, 401, `stale moderator login: ${staleLogin.text}`);
+    assert.equal(staleLogin.json.message, 'Invalid moderator credentials');
+    assert.equal(staleLogin.json.data, undefined, 'stale moderator login issued a session');
+
+    const afterRace = await prisma.moderator.findUniqueOrThrow({
+      where: { id: input.moderatorId },
+      select: { passwordHash: true },
+    });
+    assert.notEqual(afterRace.passwordHash, beforeRace.passwordHash, 'rotation did not commit a new password hash');
+    assert.equal(
+      await bcrypt.compare(input.stalePassword, afterRace.passwordHash),
+      false,
+      'the stale password hash still matches after rotation'
+    );
+    assert.equal(
+      await bcrypt.compare(input.rotatedPassword, afterRace.passwordHash),
+      true,
+      'the rotated password hash does not match the new password'
+    );
+    assert.equal(
+      await prisma.moderatorSession.count({
+        where: { moderatorId: input.moderatorId, revokedAt: null },
+      }),
+      0,
+      'credential rotation left an active moderator session'
+    );
+    assert.equal(
+      await prisma.moderatorAuthEvent.count({
+        where: { email: input.email, event: 'LOGIN_FAILED', reason: 'credential_changed' },
+      }),
+      credentialChangedAuditsBeforeRace + 1,
+      'stale moderator login was not audited as credential_changed'
+    );
+
+    const freshLogin = await call('/moderation/auth/login', {
+      method: 'POST',
+      body: { email: input.email, password: input.rotatedPassword },
+    });
+    assert.equal(freshLogin.status, 200, JSON.stringify(freshLogin.json));
+    assert.ok(freshLogin.json.data.token, 'rotated password did not issue a moderator token');
+    assert.ok(freshLogin.json.data.session.id, 'rotated credentials did not create a moderator session');
+  } finally {
+    rowLock.release();
+    await rowLock.done.catch(() => undefined);
+    await rotation;
+  }
 }
 
 async function register(label: string): Promise<Account> {
@@ -379,158 +523,27 @@ async function main() {
 
   const modEmail = `safety.moderator.${RUN_ID}@example.test`;
   const moderatorPassword = `Mod-${PASSWORD}`;
-  const modEnrollment = createEnrollment(modEmail);
   const moderator = await prisma.moderator.create({
     data: {
       email: modEmail,
       passwordHash: await bcrypt.hash(moderatorPassword, 4),
       name: `Safety moderator ${RUN_ID}`,
-      mfaEnabled: true,
-      totpSecretEnc: modEnrollment.encryptedSecret,
-      recoveryCodeHashes: modEnrollment.recoveryCodeHashes,
-      mfaEnrolledAt: new Date(),
     },
   });
-  assert.notEqual(moderator.totpSecretEnc, modEnrollment.secret, 'the TOTP secret was stored in plaintext');
-  assert.equal(moderator.recoveryCodeHashes.length, 10);
-  assert.ok(
-    moderator.recoveryCodeHashes.every((hash) => /^[a-f0-9]{64}$/.test(hash)),
-    'a recovery code was not stored as a one-way hash'
-  );
   const modLogin = await call('/moderation/auth/login', {
     method: 'POST',
     body: { email: modEmail, password: moderatorPassword },
   });
   assert.equal(modLogin.status, 200, JSON.stringify(modLogin.json));
-  assert.equal(modLogin.json.data.mfaRequired, true, 'a password login skipped MFA');
-  assert.equal(modLogin.json.data.token, undefined, 'a password login returned an access token');
-  assert.ok(modLogin.json.data.challengeToken, 'the password login did not return an MFA challenge');
-  const wrongMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: modLogin.json.data.challengeToken, code: 'invalid-code' },
-  });
-  assert.equal(wrongMfa.status, 401, 'a wrong authenticator code was accepted');
-  const modMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: modLogin.json.data.challengeToken, code: totpCode(modEnrollment.secret) },
-  });
-  assert.equal(modMfa.status, 200, JSON.stringify(modMfa.json));
-  const usedChallenge = await prisma.moderatorMfaChallenge.findFirst({
-    where: { moderatorId: moderator.id, usedAt: { not: null } },
-    select: { id: true },
-  });
-  assert.ok(usedChallenge, 'a successful MFA login left its challenge reusable');
-  // Clear the TOTP replay guard so a replay can only be stopped by the
-  // challenge row itself, not incidentally by lastTotpStep.
-  const loginStep = await prisma.moderator.findUniqueOrThrow({
-    where: { id: moderator.id },
-    select: { lastTotpStep: true },
-  });
-  await prisma.moderator.update({ where: { id: moderator.id }, data: { lastTotpStep: null } });
-  const replayedChallenge = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: modLogin.json.data.challengeToken, code: totpCode(modEnrollment.secret) },
-  });
-  assert.equal(replayedChallenge.status, 401, 'a consumed MFA challenge was accepted again');
-  await prisma.moderator.update({
-    where: { id: moderator.id },
-    data: { lastTotpStep: loginStep.lastTotpStep },
-  });
-  const replayedAudit = await prisma.moderatorAuthEvent.findFirst({
-    where: { email: modEmail, event: 'MFA_FAILED', reason: 'challenge_invalid' },
-  });
-  assert.ok(replayedAudit, 'a replayed MFA challenge was not audited');
-
-  const expiryLogin = await call('/moderation/auth/login', {
-    method: 'POST',
-    body: { email: modEmail, password: moderatorPassword },
-  });
-  const expiryChallenge = await prisma.moderatorMfaChallenge.findFirstOrThrow({
-    where: { moderatorId: moderator.id, usedAt: null },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true },
-  });
-  await prisma.moderatorMfaChallenge.update({
-    where: { id: expiryChallenge.id },
-    data: { expiresAt: new Date(Date.now() - 1000) },
-  });
-  const expiredChallenge = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: expiryLogin.json.data.challengeToken, code: totpCode(modEnrollment.secret) },
-  });
-  assert.equal(expiredChallenge.status, 401, 'an expired MFA challenge was accepted');
-
-  // Every wrong-code attempt consumes one of the finite challenge attempts.
-  // The challenge must remain unusable even if the next supplied code is valid.
-  const exhaustionLogin = await call('/moderation/auth/login', {
-    method: 'POST',
-    body: { email: modEmail, password: moderatorPassword },
-  });
-  assert.equal(exhaustionLogin.status, 200, JSON.stringify(exhaustionLogin.json));
-  const exhaustionChallenge = await prisma.moderatorMfaChallenge.findFirstOrThrow({
-    where: { moderatorId: moderator.id, usedAt: null },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true },
-  });
-  const badCodeAuditBefore = await prisma.moderatorAuthEvent.count({
-    where: { email: modEmail, event: 'MFA_FAILED', reason: 'bad_code' },
-  });
-  const challengeInvalidAuditBefore = await prisma.moderatorAuthEvent.count({
-    where: { email: modEmail, event: 'MFA_FAILED', reason: 'challenge_invalid' },
-  });
-  const sessionsBeforeExhaustion = await prisma.moderatorSession.count({
-    where: { moderatorId: moderator.id },
-  });
-  for (let attempt = 0; attempt < MFA_CHALLENGE_MAX_ATTEMPTS; attempt += 1) {
-    const rejected = await call('/moderation/auth/mfa', {
-      method: 'POST',
-      body: { challengeToken: exhaustionLogin.json.data.challengeToken, code: 'invalid-code' },
-    });
-    assert.equal(rejected.status, 401, `MFA attempt ${attempt + 1} was accepted`);
-  }
-  const exhausted = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: {
-      challengeToken: exhaustionLogin.json.data.challengeToken,
-      code: totpCode(modEnrollment.secret),
-    },
-  });
-  assert.equal(exhausted.status, 401, 'an exhausted MFA challenge accepted a valid code');
-  assert.equal(exhausted.json.code, 'MFA_CHALLENGE_INVALID');
-  const exhaustedRow = await prisma.moderatorMfaChallenge.findUniqueOrThrow({
-    where: { id: exhaustionChallenge.id },
-    select: { attempts: true, usedAt: true },
-  });
-  assert.equal(exhaustedRow.attempts, MFA_CHALLENGE_MAX_ATTEMPTS);
-  assert.equal(exhaustedRow.usedAt, null, 'the exhausted challenge was consumed instead of locked');
-  assert.equal(
-    await prisma.moderatorAuthEvent.count({
-      where: { email: modEmail, event: 'MFA_FAILED', reason: 'bad_code' },
-    }),
-    badCodeAuditBefore + MFA_CHALLENGE_MAX_ATTEMPTS,
-    'not every failed MFA attempt reached the audit trail'
-  );
-  assert.equal(
-    await prisma.moderatorAuthEvent.count({
-      where: { email: modEmail, event: 'MFA_FAILED', reason: 'challenge_invalid' },
-    }),
-    challengeInvalidAuditBefore + 1,
-    'the post-limit challenge rejection was not audited'
-  );
-  assert.equal(
-    await prisma.moderatorSession.count({ where: { moderatorId: moderator.id } }),
-    sessionsBeforeExhaustion,
-    'an exhausted MFA challenge created a session'
-  );
-  check('MFA challenge attempt exhaustion is enforced and audited');
-
-  const modToken: string = modMfa.json.data.token;
-  const modSessionId: string = modMfa.json.data.session.id;
-  assert.ok(modSessionId, 'MFA login did not create a server-side session');
+  assert.ok(modLogin.json.data.token, 'a password login did not return a moderator token');
+  const modToken: string = modLogin.json.data.token;
+  const modSessionId: string = modLogin.json.data.session.id;
+  assert.ok(modSessionId, 'login did not create a server-side session');
   const mod = async (path: string, init: { method?: string; body?: unknown } = {}) =>
     call(`/moderation${path}`, { ...init, token: modToken });
 
-  // Login audit is independent of MFA: success and failure both leave a row.
+  // Login audit records success and failure.
+
   const failedModLogin = await call('/moderation/auth/login', {
     method: 'POST',
     body: { email: modEmail, password: `${moderatorPassword}-wrong` },
@@ -563,18 +576,6 @@ async function main() {
     authEventList.json.data.some((event: any) => event.event === 'LOGIN_FAILED'),
     'a failed moderator login is missing from the auth audit'
   );
-  assert.ok(
-    authEventList.json.data.some((event: any) => event.event === 'MFA_CHALLENGE_ISSUED'),
-    'the password-to-MFA transition is missing from the auth audit'
-  );
-  assert.ok(
-    authEventList.json.data.some((event: any) => event.event === 'MFA_SUCCEEDED'),
-    'a successful MFA check is missing from the auth audit'
-  );
-  assert.ok(
-    authEventList.json.data.some((event: any) => event.event === 'MFA_FAILED'),
-    'a failed MFA check is missing from the auth audit'
-  );
   await pruneModeratorAuthEvents(Date.now(), true);
   assert.equal(
     await prisma.moderatorAuthEvent.count({ where: { id: expiredAudit.id } }),
@@ -602,10 +603,10 @@ async function main() {
     false,
     'the spoofed address was treated as an allowlisted operator IP'
   );
-  check('moderator MFA, session audit and trusted client-IP handling are enforced');
+  check('moderator sign-in, session audit and trusted client-IP handling are enforced');
 
-  // A fresh MFA login establishes a session but not permission to destroy
-  // data. The first destructive action must explicitly step up.
+  // A fresh login establishes a session but not permission to destroy data.
+  // The first destructive action must explicitly step up with the password.
   const freshLoginReauth = await mod('/events/not-a-real-event/hide', { method: 'POST' });
   assert.equal(
     freshLoginReauth.status,
@@ -613,12 +614,10 @@ async function main() {
     'a fresh login allowed a destructive action without re-authentication'
   );
   assert.equal(freshLoginReauth.json.code, 'REAUTH_REQUIRED');
-  // The current TOTP step (the one used at login) re-authorizes exactly that
-  // session; login itself still requires a strictly newer step.
 
   const reauth = await mod('/auth/reauth', {
     method: 'POST',
-    body: { password: moderatorPassword, code: totpCode(modEnrollment.secret) },
+    body: { password: moderatorPassword },
   });
   assert.equal(reauth.status, 200, JSON.stringify(reauth.json));
   const afterReauth = await mod('/events/not-a-real-event/hide', { method: 'POST' });
@@ -707,12 +706,8 @@ async function main() {
     body: { email: modEmail, password: moderatorPassword },
   });
   assert.equal(secondLogin.status, 200, JSON.stringify(secondLogin.json));
-  const secondMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: secondLogin.json.data.challengeToken, code: modEnrollment.recoveryCodes[1] },
-  });
-  assert.equal(secondMfa.status, 200, JSON.stringify(secondMfa.json));
-  const secondSessionId: string = secondMfa.json.data.session.id;
+  assert.ok(secondLogin.json.data.token, 'the second password login did not return a token');
+  const secondSessionId: string = secondLogin.json.data.session.id;
   const sessionList = await mod('/auth/sessions');
   assert.equal(sessionList.status, 200);
   assert.ok(
@@ -721,7 +716,7 @@ async function main() {
   );
   const revokeSecond = await mod(`/auth/sessions/${secondSessionId}/revoke`, { method: 'POST' });
   assert.equal(revokeSecond.status, 200);
-  const revokedMe = await call('/moderation/me', { token: secondMfa.json.data.token });
+  const revokedMe = await call('/moderation/me', { token: secondLogin.json.data.token });
   assert.equal(revokedMe.status, 401, 'a revoked moderator session still authorized a request');
   const primaryMe = await mod('/me');
   assert.equal(primaryMe.status, 200, 'revoking one session revoked the active one');
@@ -731,32 +726,24 @@ async function main() {
     method: 'POST',
     body: { email: modEmail, password: moderatorPassword },
   });
-  const idleMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: idleLogin.json.data.challengeToken, code: modEnrollment.recoveryCodes[2] },
-  });
-  assert.equal(idleMfa.status, 200, JSON.stringify(idleMfa.json));
+  assert.equal(idleLogin.status, 200, JSON.stringify(idleLogin.json));
   await prisma.moderatorSession.update({
-    where: { id: idleMfa.json.data.session.id },
+    where: { id: idleLogin.json.data.session.id },
     data: { idleExpiresAt: new Date(Date.now() - 1000) },
   });
-  const idleMe = await call('/moderation/me', { token: idleMfa.json.data.token });
+  const idleMe = await call('/moderation/me', { token: idleLogin.json.data.token });
   assert.equal(idleMe.status, 401, 'an idle-expired moderator session still authorized a request');
 
   const absoluteLogin = await call('/moderation/auth/login', {
     method: 'POST',
     body: { email: modEmail, password: moderatorPassword },
   });
-  const absoluteMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: absoluteLogin.json.data.challengeToken, code: modEnrollment.recoveryCodes[3] },
-  });
-  assert.equal(absoluteMfa.status, 200, JSON.stringify(absoluteMfa.json));
+  assert.equal(absoluteLogin.status, 200, JSON.stringify(absoluteLogin.json));
   await prisma.moderatorSession.update({
-    where: { id: absoluteMfa.json.data.session.id },
+    where: { id: absoluteLogin.json.data.session.id },
     data: { absoluteExpiresAt: new Date(Date.now() - 1000) },
   });
-  const absoluteMe = await call('/moderation/me', { token: absoluteMfa.json.data.token });
+  const absoluteMe = await call('/moderation/me', { token: absoluteLogin.json.data.token });
   assert.equal(absoluteMe.status, 401, 'an absolutely expired moderator session still authorized a request');
 
   const sessionRows = await prisma.moderatorSession.findMany({
@@ -784,8 +771,8 @@ async function main() {
   check('a moderator session revokes immediately and re-authentication gates destructive actions');
 
   // The operator CLI is a separate process. Prove its real rotation path
-  // changes the password/factor, revokes old sessions/challenges, and rolls
-  // back the credential write if a later transactional step fails.
+  // changes the password, revokes old sessions, and rolls back the credential
+  // write if a later transactional step fails.
   const cliEmail = `safety.cli.moderator.${RUN_ID}@example.test`;
   const cliPassword = `Cli-${PASSWORD}`;
   const rotatedPassword = `Cli-Rotated-${PASSWORD}`;
@@ -796,13 +783,12 @@ async function main() {
       password: cliPassword,
       name: `Safety CLI moderator ${RUN_ID}`,
     });
-    const oldEnrollment = parseEnrollmentOutput(oldOutput);
+    assert.match(oldOutput, /Moderator ready/);
     const cliModerator = await prisma.moderator.findUniqueOrThrow({
       where: { email: cliEmail },
-      select: { id: true, totpSecretEnc: true, passwordHash: true },
+      select: { id: true, passwordHash: true },
     });
     cliModeratorId = cliModerator.id;
-    const oldEncryptedSecret = cliModerator.totpSecretEnc;
     const oldPasswordHash = cliModerator.passwordHash;
     const now = Date.now();
     const oldSession = await prisma.moderatorSession.create({
@@ -816,19 +802,12 @@ async function main() {
       },
       select: { id: true },
     });
-    const oldChallenge = await prisma.moderatorMfaChallenge.create({
-      data: {
-        moderatorId: cliModerator.id,
-        expiresAt: new Date(now + 5 * 60 * 1000),
-      },
-      select: { id: true },
-    });
     const oldToken = generateModeratorToken(cliModerator.id, oldSession.id);
     const validBeforeRotation = await call('/moderation/me', { token: oldToken });
     assert.equal(validBeforeRotation.status, 200, 'the pre-rotation session token was not valid');
 
-    // Force the transaction to fail after both revocation writes. Neither the
-    // new password/MFA nor the revocations may become visible, and the exact
+    // Force the transaction to fail after the revocation writes. Neither the
+    // new password nor the revocations may become visible, and the exact
     // injected error must be observed rather than any unrelated CLI failure.
     await assert.rejects(
       () =>
@@ -836,50 +815,41 @@ async function main() {
           email: cliEmail,
           password: rotatedPassword,
           name: `Safety CLI moderator ${RUN_ID}`,
-          rotateMfa: true,
           failBeforeCommit: true,
         }),
       /injected moderator credential transaction failure/
     );
     const afterFailedRotation = await prisma.moderator.findUniqueOrThrow({
       where: { id: cliModerator.id },
-      select: { passwordHash: true, totpSecretEnc: true },
+      select: { passwordHash: true },
     });
     assert.equal(afterFailedRotation.passwordHash, oldPasswordHash);
-    assert.equal(afterFailedRotation.totpSecretEnc, oldEncryptedSecret);
     assert.equal(
       (await prisma.moderatorSession.findUniqueOrThrow({ where: { id: oldSession.id } })).revokedAt,
       null,
       'a failed credential transaction revoked the old session'
-    );
-    assert.equal(
-      (await prisma.moderatorMfaChallenge.findUniqueOrThrow({ where: { id: oldChallenge.id } })).usedAt,
-      null,
-      'a failed credential transaction consumed the old challenge'
     );
 
     const newOutput = await runModeratorCli({
       email: cliEmail,
       password: rotatedPassword,
       name: `Safety CLI moderator ${RUN_ID}`,
-      rotateMfa: true,
     });
-    const newEnrollment = parseEnrollmentOutput(newOutput);
+    assert.match(newOutput, /Moderator ready/);
     const rotated = await prisma.moderator.findUniqueOrThrow({
       where: { id: cliModerator.id },
-      select: { totpSecretEnc: true },
+      select: { passwordHash: true },
     });
-    assert.notEqual(rotated.totpSecretEnc, oldEncryptedSecret, 'the CLI did not rotate the TOTP secret');
-    assert.notEqual(newEnrollment.secret, oldEnrollment.secret, 'the CLI reused the old TOTP secret');
+    assert.notEqual(rotated.passwordHash, oldPasswordHash, 'the CLI did not rotate the password hash');
+    assert.equal(
+      await bcrypt.compare(rotatedPassword, rotated.passwordHash),
+      true,
+      'the stored hash does not match the rotated password'
+    );
     assert.notEqual(
       (await prisma.moderatorSession.findUniqueOrThrow({ where: { id: oldSession.id } })).revokedAt,
       null,
       'credential rotation left an old session active'
-    );
-    assert.notEqual(
-      (await prisma.moderatorMfaChallenge.findUniqueOrThrow({ where: { id: oldChallenge.id } })).usedAt,
-      null,
-      'credential rotation left an old MFA challenge usable'
     );
     const revokedByRotation = await call('/moderation/me', { token: oldToken });
     assert.equal(
@@ -898,25 +868,18 @@ async function main() {
       body: { email: cliEmail, password: rotatedPassword },
     });
     assert.equal(newPasswordLogin.status, 200, JSON.stringify(newPasswordLogin.json));
-    assert.ok(newPasswordLogin.json.data.challengeToken);
-    const oldRecovery = await call('/moderation/auth/mfa', {
-      method: 'POST',
-      body: {
-        challengeToken: newPasswordLogin.json.data.challengeToken,
-        code: oldEnrollment.recoveryCodes[0],
-      },
+    assert.ok(newPasswordLogin.json.data.token, 'the new password did not issue a moderator token');
+    assert.ok(newPasswordLogin.json.data.session.id, 'the new credential did not create a session');
+    check('moderator:create rotates credentials and revokes old sessions atomically');
+
+    await raceModeratorLoginWithPasswordRotation({
+      moderatorId: cliModerator.id,
+      email: cliEmail,
+      stalePassword: rotatedPassword,
+      rotatedPassword: `Cli-Race-${PASSWORD}`,
+      name: `Safety CLI moderator ${RUN_ID}`,
     });
-    assert.equal(oldRecovery.status, 401, 'an old recovery code still works after rotation');
-    const newMfa = await call('/moderation/auth/mfa', {
-      method: 'POST',
-      body: {
-        challengeToken: newPasswordLogin.json.data.challengeToken,
-        code: totpCode(newEnrollment.secret),
-      },
-    });
-    assert.equal(newMfa.status, 200, JSON.stringify(newMfa.json));
-    assert.ok(newMfa.json.data.session.id, 'the new credential did not create a session');
-    check('moderator:create rotates credentials and revokes old sessions/challenges atomically');
+    check('moderator login racing credential rotation waits on the row lock and rejects the stale hash');
   } finally {
     await prisma.moderatorAuthEvent.deleteMany({ where: { email: cliEmail } });
     if (cliModeratorId) {
@@ -3465,12 +3428,33 @@ async function main() {
     where: { to: guest.email, kind: 'auth_verify' },
     select: { dedupeKey: true },
   });
-  const newKeys = afterResend
+  assert.equal(
+    afterResend.length,
+    beforeResend.length,
+    'resends inside the cooldown must not mail-bomb the inbox'
+  );
+  // Moving the issued token outside the five-minute window lets the next
+  // resend mint again; that envelope must use a fresh dedupe key.
+  await prisma.authToken.updateMany({
+    where: { userId: guest.id, type: 'EMAIL_VERIFY' },
+    data: { createdAt: new Date(Date.now() - 6 * 60 * 1000) },
+  });
+  const resendAfterCooldown = await call('/auth/resend-verification', {
+    method: 'POST',
+    token: guest.token,
+    body: { lang: 'en' },
+  });
+  assert.equal(resendAfterCooldown.status, 200, JSON.stringify(resendAfterCooldown.json));
+  const afterCooldown = await prisma.emailOutbox.findMany({
+    where: { to: guest.email, kind: 'auth_verify' },
+    select: { dedupeKey: true },
+  });
+  const newKeys = afterCooldown
     .map((row) => row.dedupeKey)
     .filter((key) => !beforeResend.some((old) => old.dedupeKey === key));
-  assert.equal(newKeys.length, 2, 'resend reused an old enqueue dedupe key');
-  assert.equal(new Set(newKeys).size, 2, 'resend produced duplicate dedupe keys');
-  check('each resend creates a fresh token/dedupe key and the outbox never silently dedupes it away');
+  assert.equal(newKeys.length, 1, 'resend after the cooldown did not create a fresh token');
+  assert.equal(new Set(newKeys).size, 1, 'resend produced duplicate dedupe keys');
+  check('resends inside the cooldown are absorbed; one after it creates a fresh token/dedupe key');
 
   const cleanupEvents = await prisma.event.findMany({
     where: { title: { contains: RUN_ID } },
@@ -3497,16 +3481,11 @@ async function main() {
   // The shared moderator fixture is already removed by the cleanup above, so
   // this decision race uses its own moderator and removes it afterwards.
   const raceModEmail = `safety.race.moderator.${RUN_ID}@example.test`;
-  const raceEnrollment = createEnrollment(raceModEmail);
   const raceModerator = await prisma.moderator.create({
     data: {
       email: raceModEmail,
       passwordHash: await bcrypt.hash(moderatorPassword, 4),
       name: `Safety race moderator ${RUN_ID}`,
-      mfaEnabled: true,
-      totpSecretEnc: raceEnrollment.encryptedSecret,
-      recoveryCodeHashes: raceEnrollment.recoveryCodeHashes,
-      mfaEnrolledAt: new Date(),
     },
   });
   const raceLogin = await call('/moderation/auth/login', {
@@ -3514,16 +3493,12 @@ async function main() {
     body: { email: raceModEmail, password: moderatorPassword },
   });
   assert.equal(raceLogin.status, 200, JSON.stringify(raceLogin.json));
-  const raceMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: { challengeToken: raceLogin.json.data.challengeToken, code: totpCode(raceEnrollment.secret) },
-  });
-  assert.equal(raceMfa.status, 200, JSON.stringify(raceMfa.json));
-  const raceToken = raceMfa.json.data.token as string;
+  assert.ok(raceLogin.json.data.token, 'the race moderator login did not return a token');
+  const raceToken = raceLogin.json.data.token as string;
   const raceReauth = await call('/moderation/auth/reauth', {
     method: 'POST',
     token: raceToken,
-    body: { password: moderatorPassword, code: raceEnrollment.recoveryCodes[0] },
+    body: { password: moderatorPassword },
   });
   assert.equal(raceReauth.status, 200, JSON.stringify(raceReauth.json));
   const raceMod = async (path: string, init: { method?: string; body?: unknown } = {}) =>
@@ -3907,21 +3882,16 @@ async function main() {
   check('chat, invitation, event and report mutations reject non-participants and self-targets');
 
   // The re-auth gate is applied per route, not only on the hide endpoint. A
-  // fresh password+MFA login creates a session but must not authorize any
+  // fresh password login creates a session but must not authorize any
   // destructive action until /auth/reauth is called. The main fixture
   // moderator was removed by the earlier cleanup, so use a disposable one.
   const authzModEmail = `safety.authz.moderator.${RUN_ID}@example.test`;
   const authzModPassword = `Authz-${PASSWORD}`;
-  const authzEnrollment = createEnrollment(authzModEmail);
   const authzModerator = await prisma.moderator.create({
     data: {
       email: authzModEmail,
       passwordHash: await bcrypt.hash(authzModPassword, 4),
       name: `Safety authz moderator ${RUN_ID}`,
-      mfaEnabled: true,
-      totpSecretEnc: authzEnrollment.encryptedSecret,
-      recoveryCodeHashes: authzEnrollment.recoveryCodeHashes,
-      mfaEnrolledAt: new Date(),
     },
   });
   const stepLogin = await call('/moderation/auth/login', {
@@ -3929,15 +3899,8 @@ async function main() {
     body: { email: authzModEmail, password: authzModPassword },
   });
   assert.equal(stepLogin.status, 200, JSON.stringify(stepLogin.json));
-  const stepMfa = await call('/moderation/auth/mfa', {
-    method: 'POST',
-    body: {
-      challengeToken: stepLogin.json.data.challengeToken,
-      code: totpCode(authzEnrollment.secret),
-    },
-  });
-  assert.equal(stepMfa.status, 200, JSON.stringify(stepMfa.json));
-  const stepToken: string = stepMfa.json.data.token;
+  assert.ok(stepLogin.json.data.token, 'the authz moderator login did not return a token');
+  const stepToken: string = stepLogin.json.data.token;
   const destructiveRoutes: Array<{ path: string; body: unknown }> = [
     { path: `/users/${victim.id}/suspend`, body: { days: 1, reason: 'reauth boundary probe' } },
     { path: `/reports/${report.json.data.id}/resolve`, body: {} },

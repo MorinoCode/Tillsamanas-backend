@@ -75,7 +75,7 @@ describe('chat', () => {
       message({ id: 'm2', text: 'Second', createdAt: NOW }),
       message({ id: 'm1', text: 'First', createdAt: new Date(NOW.getTime() - 1000) }),
     ]);
-    prismaMock.block.findFirst.mockResolvedValue({ blockerId: 'u2' });
+    prismaMock.block.findMany.mockResolvedValue([{ blockerId: 'u2' }]);
 
     const res = await request(app)
       .get('/api/v1/chat/conversations/c1/messages?limit=1&before=2026-12-07T00:00:00.000Z')

@@ -17,6 +17,7 @@ import { resetServiceDb, serviceDb } from './support/db';
 import { config } from '../../src/config';
 import {
   alertOps,
+  clearPendingEventMail,
   clearPendingEventReminders,
   clearPendingMemberMail,
   createDueEventReminders,
@@ -52,6 +53,7 @@ function dueEvent(attendees: unknown[]) {
     id: 'e1',
     title: 'Fika',
     startsAt: new Date('2026-12-07T14:00:00Z'),
+    hostId: 'host-1',
     venue: 'Kafé Kaka',
     privateVenue: false,
     privateVenueHistory: [],
@@ -71,6 +73,7 @@ beforeEach(() => {
   serviceDb.emailOutbox.count.mockResolvedValue(1);
   serviceDb.emailOutbox.deleteMany.mockResolvedValue({ count: 3 });
   serviceDb.event.findMany.mockResolvedValue([]);
+  serviceDb.block.findMany.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -81,6 +84,31 @@ afterEach(() => {
 });
 
 describe('enqueueEmail', () => {
+  it('writes through a transaction client and leaves the immediate drain to the caller', async () => {
+    const client = {
+      emailOutbox: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+
+    await expect(
+      enqueueEmail(
+        {
+          to: 'member@example.test',
+          subject: 'Subject',
+          text: 'Body',
+          kind: 'security_email_change_old',
+          dedupeKey: 'email-change-old:req-1',
+        },
+        { client: client as any }
+      )
+    ).resolves.toBe(true);
+
+    expect(client.emailOutbox.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skipDuplicates: true })
+    );
+    expect(serviceDb.emailOutbox.createMany).not.toHaveBeenCalled();
+    expect(serviceDb.emailOutbox.findMany).not.toHaveBeenCalled();
+  });
+
   it('normalises the locale and queues with a dedupe key', async () => {
     const nextAttemptAt = new Date('2026-12-06T12:00:00Z');
     await expect(
@@ -593,6 +621,64 @@ describe('event reminders', () => {
         'invite_accepted',
       ],
     });
+  });
+
+  it('skips reminder recipients blocked with the host in either direction', async () => {
+    serviceDb.event.findMany.mockResolvedValueOnce([]);
+    await expect(
+      createDueEventReminders(new Date('2026-12-06T14:00:00Z'))
+    ).resolves.toBe(0);
+    expect(serviceDb.block.findMany).not.toHaveBeenCalled();
+
+    const attendee = (id: string) => ({
+      user: {
+        id,
+        email: `${id}@example.test`,
+        locale: 'en',
+        emailNotifications: true,
+        eventReminders: true,
+        deletedAt: null,
+      },
+    });
+    serviceDb.event.findMany.mockResolvedValueOnce([
+      dueEvent([attendee('u1'), attendee('u2'), attendee('u3')]),
+    ]);
+    serviceDb.block.findMany.mockResolvedValueOnce([
+      { blockerId: 'host-1', blockedId: 'u1' },
+      { blockerId: 'u2', blockedId: 'host-1' },
+    ]);
+
+    await expect(
+      createDueEventReminders(new Date('2026-12-06T14:00:00Z'))
+    ).resolves.toBe(1);
+    expect(serviceDb.block.findMany).toHaveBeenCalledWith({
+      where: {
+        OR: [{ blockerId: { in: ['host-1'] } }, { blockedId: { in: ['host-1'] } }],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    expect(serviceDb.emailOutbox.createMany).toHaveBeenCalledTimes(1);
+    expect(serviceDb.emailOutbox.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      to: 'u3@example.test',
+      userId: 'u3',
+    });
+  });
+
+  it('clears unsent event mail by owner and optional case-insensitive address', async () => {
+    await expect(clearPendingEventMail('u2', 'Mixed@Example.test')).resolves.toBe(3);
+    expect(serviceDb.emailOutbox.deleteMany.mock.calls[0][0].where).toEqual({
+      status: { in: ['PENDING', 'SENDING'] },
+      kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+      OR: [
+        { userId: 'u2' },
+        { to: { equals: 'Mixed@Example.test', mode: 'insensitive' } },
+      ],
+    });
+
+    await expect(clearPendingEventMail('u2', null)).resolves.toBe(3);
+    expect(serviceDb.emailOutbox.deleteMany.mock.calls[1][0].where.OR).toEqual([
+      { userId: 'u2' },
+    ]);
   });
 });
 

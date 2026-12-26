@@ -5,7 +5,7 @@
   is shipped; default-on cleanup and native-client migration are still open.**
 - Date: 2026-12-07
 - Scope: member sessions in the Next.js web client
-- Out of scope: the moderator console (separate principal, MFA, operator
+- Out of scope: the moderator console (separate principal, operator
   network), native clients, and the API's bearer-token contract
 
 ## Context
@@ -200,7 +200,7 @@ cookie flag** (the API capability selects the transport):
 cd backend
 npm run build
 AUTH_REFRESH_COOKIE=1 REFRESH_ROTATION_GRACE_SECONDS=2 DATABASE_URL=... REDIS_URL=... \
-  JWT_SECRET=... MODERATOR_MFA_KEY=... CORS_ORIGIN=http://localhost:3344 \
+  JWT_SECRET=... CORS_ORIGIN=http://localhost:3344 \
   PUBLIC_WEB_URL=http://localhost:3344 MAIL_TRANSPORT=file MAIL_DIR=... \
   NODE_ENV=test RATE_LIMITS_DISABLED=1 node dist/server.js
 
@@ -215,7 +215,7 @@ REFRESH_ROTATION_GRACE_SECONDS=2 \
   PLAYWRIGHT_BASE_URL=http://localhost:3344 npm run test:e2e:cookie
 ```
 
-The specs use the member login page, so they need no moderator/MFA fixture.
+The specs use the member login page, so they need no moderator fixture.
 Their teardown removes reserved `@example.test` accounts when `DATABASE_URL` is
 set. `auth-cross-tab.spec.ts` also needs `REFRESH_ROTATION_GRACE_SECONDS` in the
 Playwright environment with the same value the API runs with, so it can wait
@@ -274,7 +274,7 @@ refresh token.
 - The moderator console now receives its session as an `HttpOnly`,
   `SameSite=Strict` cookie scoped to `/api/v1/moderation`; its JavaScript sends
   `X-Requested-With: fetch` and no longer stores or sends a bearer token. The
-  console remains a separate principal with MFA, an operator IP allowlist, an
+  console remains a separate principal with password-only sign-in, an operator IP allowlist, an
   eight-hour absolute session limit and server-side revocation. Bearer tokens
   remain for explicit non-browser clients.
 - No claim of XSS immunity. The measurable improvement is that neither the

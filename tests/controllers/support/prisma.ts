@@ -57,11 +57,17 @@ export function resetPrisma(): void {
   transaction.mockReset();
   transaction.mockImplementation(defaultTransaction);
   queryRaw.mockReset();
-  queryRaw.mockResolvedValue([{ '?column?': 1 }]);
+  // A generic row for the advisory-lock query and realistic columns for the
+  // User credential-state reads used inside auth transactions. Tests override
+  // this when they exercise a different account or a stale credential.
+  queryRaw.mockResolvedValue([
+    { '?column?': 1, id: 'u1', deletedAt: null, password: 'hash:correct' },
+  ]);
   executeRaw.mockReset();
   executeRaw.mockResolvedValue(1);
   // Attendance history is an optional side read on the detail path; tests that
   // assert it override these with their own rows.
   prismaMock.attendanceRecord.groupBy.mockResolvedValue([]);
   prismaMock.attendanceRecord.findMany.mockResolvedValue([]);
+  prismaMock.notification.findMany.mockResolvedValue([]);
 }

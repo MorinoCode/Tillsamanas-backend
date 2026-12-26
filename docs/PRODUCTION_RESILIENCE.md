@@ -50,7 +50,7 @@ Compose publishes PostgreSQL and Redis on `127.0.0.1` by default. Override
 `POSTGRES_BIND_IP` or `REDIS_BIND_IP` only to a private interface protected by a
 security group or firewall. Never bind either to a public or `0.0.0.0`
 interface: Redis has no authentication, and direct PostgreSQL access bypasses
-moderator MFA, sessions and the IP allowlist. In a managed deployment, remove
+moderator login, sessions and the IP allowlist. In a managed deployment, remove
 the host port and connect over a private network.
 
 ## Error tracking

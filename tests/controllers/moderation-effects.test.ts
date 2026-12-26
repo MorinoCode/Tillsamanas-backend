@@ -34,24 +34,17 @@ function arrangeProfileSuspension() {
 }
 
 describe('moderation post-resolution suspension effects', () => {
-  it('returns success after a committed suspension when the email queue fails', async () => {
+  it('rolls back the resolution when the suspension notice cannot be queued', async () => {
     arrangeProfileSuspension();
     prismaMock.emailOutbox.createMany.mockRejectedValueOnce(new Error('outbox down'));
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    try {
-      const res = await asMod(request(app)
-        .post('/api/v1/moderation/reports/r1/resolve')
-        .send({ suspensionDays: 3, suspensionReason: 'abuse' }));
+    const res = await asMod(request(app)
+      .post('/api/v1/moderation/reports/r1/resolve')
+      .send({ suspensionDays: 3, suspensionReason: 'abuse' }));
 
-      expect(res.status).toBe(200);
-      expect(consoleError).toHaveBeenCalledWith(
-        '[moderation] suspension email could not be queued:',
-        'outbox down'
-      );
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(res.status).toBe(500);
+    expect(finishSuspensionMock).not.toHaveBeenCalled();
+    expect(prismaMock.notification.create).not.toHaveBeenCalled();
   });
 
   it('still notifies the reporter when the committed suspension effect rejects', async () => {

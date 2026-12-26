@@ -2,8 +2,8 @@ import { Response, NextFunction } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
-import { eventCalendarIcs } from '../../services/ics';
-import { eventIcsCopy } from '../../services/eventVisibility';
+import { eventCalendarIcs, type CalendarLanguage } from '../../services/ics';
+import { eventIcsCopy, eventPrivateVenues } from '../../services/eventVisibility';
 import {
   attendanceSummariesFor,
   type AttendanceSummary,
@@ -53,11 +53,16 @@ export const readHandlers = {
           : { OR: [{ endsAt: { gt: now } }, { endsAt: null, startsAt: { gte: now } }] },
       ];
       if (q) {
+        // Search only public copy. Events with a private venue (current or
+        // historical) are excluded so q cannot confirm a hidden address that
+        // the response itself redacts as [private].
+        const publicSearch = { privateVenue: null, privateVenueHistory: { equals: [] } };
+        const term = { contains: q, mode: 'insensitive' as const };
         feedFilters.push({
           OR: [
-            { title: { contains: q, mode: 'insensitive' } },
-            { persianTitle: { contains: q, mode: 'insensitive' } },
-            { venue: { contains: q, mode: 'insensitive' } },
+            { ...publicSearch, title: term },
+            { ...publicSearch, persianTitle: term },
+            { ...publicSearch, venue: term },
           ],
         });
       }
@@ -120,6 +125,10 @@ export const readHandlers = {
           privateVenue: true,
           privateVenueHistory: true,
           privateDetails: true,
+          swishNumber: true,
+          swishRecipient: true,
+          latitude: true,
+          longitude: true,
           host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
           _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
         },
@@ -203,6 +212,10 @@ export const readHandlers = {
           privateVenue: true,
           privateVenueHistory: true,
           privateDetails: true,
+          swishNumber: true,
+          swishRecipient: true,
+          latitude: true,
+          longitude: true,
           host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
           _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
           attendees: {
@@ -211,6 +224,7 @@ export const readHandlers = {
               status: true,
               decidedAt: true,
               decisionReason: true,
+              checkedInAt: true,
               user: {
                 select: {
                   id: true,
@@ -411,6 +425,7 @@ export const readHandlers = {
                     status: attendee.status,
                     decidedAt: attendee.decidedAt?.toISOString() ?? null,
                     decisionReason: attendee.decisionReason,
+                    checkedInAt: attendee.checkedInAt?.toISOString() ?? null,
                     ...(guestContexts.has(attendee.userId)
                       ? { context: guestContexts.get(attendee.userId) }
                       : {}),
@@ -439,6 +454,7 @@ export const readHandlers = {
           privateVenue: true,
           privateVenueHistory: true,
           privateDetails: true,
+          isDemo: true,
           joinPolicy: true,
           city: true,
           startsAt: true,
@@ -464,21 +480,33 @@ export const readHandlers = {
           })
         : null;
       const approved = viewerId === event.hostId || viewerAttendee?.status === 'APPROVED';
+      const rawLang = req.query.lang;
+      const lang: CalendarLanguage =
+        rawLang === 'sv' || rawLang === 'en' ? rawLang : 'fa';
       const copy = eventIcsCopy(event, Boolean(approved));
       const safeEvent = {
         ...event,
         ...copy,
       };
+      // Only events with a public page may link to it; demo rows and
+      // invite-only events fall back to the localized events list.
+      const publicPage = !event.isDemo && event.joinPolicy !== 'INVITE_ONLY';
 
       res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="tillsamanas-${event.id}.ics"`);
+      // Historical private venues stay private too: an old or partial meeting
+      // point must never be replayed from a shared public cache.
+      const hasPrivateVenueHistory = eventPrivateVenues(event).length > 0;
       res.setHeader(
         'Cache-Control',
-        event.privateVenue || event.privateDetails || event.joinPolicy !== 'OPEN'
+        event.privateVenue ||
+          event.privateDetails ||
+          event.joinPolicy !== 'OPEN' ||
+          hasPrivateVenueHistory
           ? 'private, no-store'
           : 'public, max-age=60'
       );
-      return res.status(200).send(eventCalendarIcs(safeEvent));
+      return res.status(200).send(eventCalendarIcs(safeEvent, lang, { publicPage }));
     } catch (err) {
       next(err);
     }

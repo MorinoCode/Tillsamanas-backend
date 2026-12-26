@@ -456,6 +456,28 @@
       },
       "tests": 959,
       "files": 69
+    },
+    {
+      "label": "MFA removal reconciliation pass",
+      "date": "2026-12-26",
+      "branches": {
+        "covered": 4029,
+        "total": 4029
+      },
+      "statements": {
+        "covered": 5207,
+        "total": 5207
+      },
+      "functions": {
+        "covered": 783,
+        "total": 783
+      },
+      "lines": {
+        "covered": 4807,
+        "total": 4807
+      },
+      "tests": 1024,
+      "files": 80
     }
   ]
 }

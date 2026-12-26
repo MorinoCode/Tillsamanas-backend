@@ -1,3 +1,4 @@
+import { analyticsMethods } from './moderation.analytics.controller';
 import { authMethods } from './moderation.auth.controller';
 import { consoleMethods } from './moderation.console.controller';
 import { enforcementMethods } from './moderation.enforcement.controller';
@@ -12,7 +13,6 @@ import { reportMethods } from './moderation.reports.controller';
  */
 export const ModerationController = {
   login: authMethods.login,
-  mfa: authMethods.mfa,
   reauth: authMethods.reauth,
   logout: authMethods.logout,
   sessions: authMethods.sessions,
@@ -43,4 +43,5 @@ export const ModerationController = {
   decideAppeal: consoleMethods.decideAppeal,
   actions: consoleMethods.actions,
   stats: consoleMethods.stats,
+  analytics: analyticsMethods.analytics,
 };

@@ -135,8 +135,12 @@ export function preferencesPage(input: {
  */
 export function unsubscribePage(input: {
   token: string;
-  /** A real `prefs` link so the member can re-enable one kind later. */
-  preferencesHref: string;
+  /**
+   * A real `prefs` link so the member can re-enable one kind later. Omitted
+   * unless the caller already holds a prefs-scoped capability: the unsubscribe
+   * page never mints a wider token from the one-click capability.
+   */
+  preferencesHref?: string;
   lang: Language;
   already: boolean;
   done?: boolean;
@@ -151,12 +155,14 @@ export function unsubscribePage(input: {
   <input type="hidden" name="token" value="${escapeHtml(input.token)}">
   <button type="submit">${escapeHtml(copy.unsubButton)}</button>
 </form>`;
+  const manage = input.preferencesHref
+    ? `\n<p><a href="${escapeHtml(input.preferencesHref)}">${escapeHtml(managePreferencesLabel(input.lang))}</a></p>`
+    : '';
   return shell(
     input.lang,
     copy.title,
     `<h1>${escapeHtml(EMAIL_FOOTER_COPY[input.lang].unsubscribe)}</h1>
-${body}
-<p><a href="${escapeHtml(input.preferencesHref)}">${escapeHtml(managePreferencesLabel(input.lang))}</a></p>`
+${body}${manage}`
   );
 }
 

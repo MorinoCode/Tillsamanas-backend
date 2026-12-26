@@ -4,12 +4,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../../db/prisma';
 import { config } from '../../config';
 import { ModeratorRequest } from '../../middlewares/moderatorAuth';
-import {
-  MFA_CHALLENGE_TTL_SECONDS,
-  generateModeratorChallenge,
-  generateModeratorToken,
-  verifyModeratorChallenge,
-} from '../../utils/moderatorJwt';
+import { generateModeratorToken } from '../../utils/moderatorJwt';
 import {
   createModeratorSession,
   listModeratorSessions,
@@ -21,21 +16,15 @@ import {
   listModeratorAuthEvents,
   recordModeratorAuthEvent,
 } from '../../services/moderatorAudit';
-import {
-  consumeModeratorMfaChallenge,
-  createModeratorMfaChallenge,
-  findUsableModeratorMfaChallenge,
-  recordModeratorMfaChallengeFailure,
-} from '../../services/moderatorMfaChallenges';
 import { alertModeratorSecurity } from '../../services/moderatorAlerts';
 import {
   clearModeratorCookie,
   moderatorCookieRequestAllowed,
   setModeratorCookie,
 } from '../../services/moderatorCookie';
-import { loginSchema, mfaSchema, reauthSchema, verifySecondFactor } from './moderation.shared';
+import { loginSchema, reauthSchema } from './moderation.shared';
 
-/** Sign-in, second factor, re-authentication and console sessions. */
+/** Sign-in, re-authentication and console sessions. */
 export const authMethods = {
   async login(req: ModeratorRequest, res: Response, next: NextFunction) {
     try {
@@ -81,8 +70,34 @@ export const authMethods = {
         return res.status(401).json({ success: false, message: 'Invalid moderator credentials' });
       }
 
-      if (!moderator.mfaEnabled || !moderator.totpSecretEnc) {
-        await recordAuth('LOGIN_FAILED', moderator.id, 'mfa_not_enrolled');
+      // Re-check passwordHash inside the row lock so credential rotation
+      // cannot race with session issuance.
+      const completion = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Moderator" WHERE id = ${moderator.id} FOR UPDATE`;
+        const current = await tx.moderator.findUnique({
+          where: { id: moderator.id },
+          select: { passwordHash: true, isActive: true },
+        });
+        if (!current || !current.isActive || current.passwordHash !== moderator.passwordHash) {
+          return null;
+        }
+        const alreadySeenIp = await tx.moderatorSession.findFirst({
+          where: { moderatorId: moderator.id, ip },
+          select: { id: true },
+        });
+        const session = await createModeratorSession(
+          { moderatorId: moderator.id, ip, userAgent },
+          tx
+        );
+        await tx.moderator.update({
+          where: { id: moderator.id },
+          data: { lastLoginAt: new Date() },
+        });
+        return { alreadySeenIp, session };
+      });
+
+      if (!completion) {
+        await recordAuth('LOGIN_FAILED', moderator.id, 'credential_changed');
         await alertModeratorSecurity({
           kind: 'failed_login',
           moderatorId: moderator.id,
@@ -90,154 +105,10 @@ export const authMethods = {
           ip,
           userAgent,
         });
-        return res.status(403).json({
-          success: false,
-          code: 'MFA_ENROLLMENT_REQUIRED',
-          message: 'MFA is not enrolled for this moderator. Ask an operator to enroll an authenticator.',
-        });
+        return res.status(401).json({ success: false, message: 'Invalid moderator credentials' });
       }
 
-      const challengeId = await createModeratorMfaChallenge(moderator.id);
-      const challengeToken = generateModeratorChallenge(moderator.id, challengeId);
-      await recordAuth('MFA_CHALLENGE_ISSUED', moderator.id, 'password_verified');
-      res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).json({
-        success: true,
-        data: {
-          mfaRequired: true,
-          challengeToken,
-          expiresInSeconds: MFA_CHALLENGE_TTL_SECONDS,
-        },
-      });
-    } catch (err) {
-      next(err);
-    }
-  },
-
-  async mfa(req: ModeratorRequest, res: Response, next: NextFunction) {
-    try {
-      const body = mfaSchema.parse(req.body);
-      let challenge;
-      try {
-        challenge = verifyModeratorChallenge(body.challengeToken);
-      } catch {
-        return res.status(401).json({ success: false, message: 'Sign-in challenge expired. Sign in again.' });
-      }
-
-      const challengeRow = await findUsableModeratorMfaChallenge(
-        challenge.challengeId,
-        challenge.moderatorId
-      );
-      if (!challengeRow) {
-        // The signed token can still identify the account even when its
-        // server-side row was consumed/expired. Keep replay attempts in the
-        // audit trail instead of returning an unaudited 401.
-        const owner = await prisma.moderator.findUnique({
-          where: { id: challenge.moderatorId },
-          select: { id: true, email: true },
-        });
-        if (owner) {
-          const ip = req.moderationIp || null;
-          const userAgent = String(req.headers['user-agent'] || '').slice(0, 300) || null;
-          await recordModeratorAuthEvent({
-            moderatorId: owner.id,
-            email: owner.email,
-            event: 'MFA_FAILED',
-            ip,
-            userAgent,
-            reason: 'challenge_invalid',
-          });
-          await alertModeratorSecurity({
-            kind: 'mfa_failed',
-            moderatorId: owner.id,
-            email: owner.email,
-            ip,
-            userAgent,
-          });
-        }
-        return res.status(401).json({
-          success: false,
-          code: 'MFA_CHALLENGE_INVALID',
-          message: 'Sign-in challenge expired or already used. Sign in again.',
-        });
-      }
-
-      const moderator = await prisma.moderator.findUnique({
-        where: { id: challenge.moderatorId },
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          isActive: true,
-          mfaEnabled: true,
-          totpSecretEnc: true,
-          recoveryCodeHashes: true,
-          lastTotpStep: true,
-        },
-      });
-      if (!moderator || !moderator.isActive || !moderator.mfaEnabled) {
-        return res.status(401).json({ success: false, message: 'Moderator account unavailable' });
-      }
-      const ip = req.moderationIp || null;
-      const userAgent = String(req.headers['user-agent'] || '').slice(0, 300) || null;
-      const method = await verifySecondFactor(moderator, body.code);
-      if (!method) {
-        await recordModeratorMfaChallengeFailure(challengeRow.id);
-        await recordModeratorAuthEvent({
-          moderatorId: moderator.id,
-          email: moderator.email,
-          event: 'MFA_FAILED',
-          ip,
-          userAgent,
-          reason: 'bad_code',
-        });
-        await alertModeratorSecurity({
-          kind: 'mfa_failed',
-          moderatorId: moderator.id,
-          email: moderator.email,
-          ip,
-          userAgent,
-        });
-        return res.status(401).json({ success: false, code: 'MFA_INVALID', message: 'Invalid authenticator or recovery code.' });
-      }
-
-      // Consume before creating a session. A concurrent replay can verify the
-      // same code but cannot consume the same challenge twice.
-      const consumed = await consumeModeratorMfaChallenge(challengeRow.id);
-      if (!consumed) {
-        await recordModeratorAuthEvent({
-          moderatorId: moderator.id,
-          email: moderator.email,
-          event: 'MFA_FAILED',
-          ip,
-          userAgent,
-          reason: 'challenge_replayed',
-        });
-        return res.status(401).json({
-          success: false,
-          code: 'MFA_CHALLENGE_INVALID',
-          message: 'Sign-in challenge expired or already used. Sign in again.',
-        });
-      }
-
-      const alreadySeenIp = await prisma.moderatorSession.findFirst({
-        where: { moderatorId: moderator.id, ip },
-        select: { id: true },
-      });
-      const session = await createModeratorSession({ moderatorId: moderator.id, ip, userAgent });
-      await prisma.moderator.update({
-        where: { id: moderator.id },
-        data: { lastLoginAt: new Date() },
-      });
-      await recordModeratorAuthEvent({
-        moderatorId: moderator.id,
-        email: moderator.email,
-        event: 'MFA_SUCCEEDED',
-        sessionId: session.id,
-        ip,
-        userAgent,
-        reason: method,
-      });
+      const { alreadySeenIp, session } = completion;
       await recordModeratorAuthEvent({
         moderatorId: moderator.id,
         email: moderator.email,
@@ -246,23 +117,6 @@ export const authMethods = {
         ip,
         userAgent,
       });
-      if (method === 'recovery') {
-        await recordModeratorAuthEvent({
-          moderatorId: moderator.id,
-          email: moderator.email,
-          event: 'RECOVERY_CODE_USED',
-          sessionId: session.id,
-          ip,
-          userAgent,
-        });
-        await alertModeratorSecurity({
-          kind: 'recovery_code_used',
-          moderatorId: moderator.id,
-          email: moderator.email,
-          ip,
-          userAgent,
-        });
-      }
       if (!alreadySeenIp) {
         await recordModeratorAuthEvent({
           moderatorId: moderator.id,
@@ -283,12 +137,7 @@ export const authMethods = {
 
       res.setHeader('Cache-Control', 'no-store');
       const token = generateModeratorToken(moderator.id, session.id);
-      // The console reads this HttpOnly cookie; the token in the body remains
-      // for explicit non-browser clients that use the bearer contract.
       setModeratorCookie(res, token, session.absoluteExpiresAt);
-      // A browser console must never receive the token in JSON; the HttpOnly
-      // cookie is its only transport. Bearer clients do not send the fetch
-      // marker, so they keep the explicit token contract.
       const browserConsole = moderatorCookieRequestAllowed(req);
       return res.status(200).json({
         success: true,
@@ -307,7 +156,7 @@ export const authMethods = {
     }
   },
 
-  /** Fresh password + second factor for a high-risk moderation mutation. */
+  /** Fresh password confirmation for a high-risk moderation mutation. */
   async reauth(req: ModeratorRequest, res: Response, next: NextFunction) {
     try {
       const body = reauthSchema.parse(req.body);
@@ -317,21 +166,14 @@ export const authMethods = {
           id: true,
           email: true,
           passwordHash: true,
-          totpSecretEnc: true,
-          recoveryCodeHashes: true,
-          lastTotpStep: true,
           isActive: true,
-          mfaEnabled: true,
         },
       });
-      if (!moderator || !moderator.isActive || !moderator.mfaEnabled) {
+      if (!moderator || !moderator.isActive) {
         return res.status(401).json({ success: false, message: 'Moderator account unavailable' });
       }
       const passwordOk = await bcrypt.compare(body.password, moderator.passwordHash);
-      const method = passwordOk
-        ? await verifySecondFactor(moderator, body.code, { allowCurrentStep: true })
-        : null;
-      if (!passwordOk || !method) {
+      if (!passwordOk) {
         await recordModeratorAuthEvent({
           moderatorId: moderator.id,
           email: moderator.email,
@@ -339,10 +181,10 @@ export const authMethods = {
           sessionId: req.moderatorSession!.id,
           ip: req.moderationIp || null,
           userAgent: String(req.headers['user-agent'] || '').slice(0, 300) || null,
-          reason: passwordOk ? 'bad_code' : 'bad_password',
+          reason: 'bad_password',
         });
         await alertModeratorSecurity({
-          kind: 'mfa_failed',
+          kind: 'failed_login',
           moderatorId: moderator.id,
           email: moderator.email,
           ip: req.moderationIp || null,
@@ -358,7 +200,7 @@ export const authMethods = {
         sessionId: req.moderatorSession!.id,
         ip: req.moderationIp || null,
         userAgent: String(req.headers['user-agent'] || '').slice(0, 300) || null,
-        reason: method,
+        reason: 'password',
       });
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
@@ -421,6 +263,9 @@ export const authMethods = {
         userAgent: String(req.headers['user-agent'] || '').slice(0, 300) || null,
         reason: 'session_revoked',
       });
+      if (sessionId === req.moderatorSession?.id) {
+        clearModeratorCookie(res);
+      }
       return res.status(200).json({ success: true });
     } catch (err) {
       next(err);
@@ -437,6 +282,7 @@ export const authMethods = {
         moderatorId: req.moderator!.id,
         email: req.moderator!.email,
         event: 'SESSION_REVOKED',
+        sessionId: req.moderatorSession!.id,
         ip: req.moderationIp || null,
         userAgent: String(req.headers['user-agent'] || '').slice(0, 300) || null,
         reason: 'revoked_other_sessions',

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { app, ioMock } from './support/context';
+import { app, config, ioMock } from './support/context';
 import { prismaMock } from './support/prisma';
 import { NOW, user, event, future, eventBody } from './support/fixtures';
 import { authHeader, loginAs } from './support/http';
@@ -27,6 +27,55 @@ describe('events', () => {
     expect(res.status).toBe(200);
     expect(res.body.pagination.hasMore).toBe(true);
     expect(res.body.data[0].attendeeCount).toBe(2);
+  });
+
+  it('pages with a keyset cursor, tie-breaks on id and clamps the limit', async () => {
+    const starts = new Date('2027-01-10T12:00:00.000Z');
+    prismaMock.event.findMany.mockResolvedValueOnce([
+      event({ id: 'a', startsAt: starts, _count: { attendees: 0 } }),
+      event({ id: 'b', startsAt: starts, _count: { attendees: 0 } }),
+      event({ id: 'c', startsAt: starts, _count: { attendees: 0 } }),
+    ]);
+    const first = await request(app).get('/api/v1/events?limit=2');
+    expect(first.status).toBe(200);
+    // `take` asks for one extra row to learn `hasMore`; the cursor is the last
+    // row of the returned page, never the look-ahead row.
+    expect(first.body.data.map((item: { id: string }) => item.id)).toEqual(['a', 'b']);
+    expect(first.body.pagination).toEqual({
+      limit: 2,
+      hasMore: true,
+      nextCursor: `${starts.toISOString()}|b`,
+    });
+    const firstArgs = prismaMock.event.findMany.mock.calls.at(-1)![0];
+    expect(firstArgs.take).toBe(3);
+    expect(firstArgs.orderBy).toEqual([{ startsAt: 'asc' }, { id: 'asc' }]);
+
+    prismaMock.event.findMany.mockResolvedValueOnce([
+      event({ id: 'z', startsAt: new Date('2027-01-01T00:00:00.000Z'), _count: { attendees: 0 } }),
+    ]);
+    const nextCursor = encodeURIComponent(first.body.pagination.nextCursor);
+    const next = await request(app).get(
+      `/api/v1/events?limit=2&scope=past&cursor=${nextCursor}`
+    );
+    expect(next.status).toBe(200);
+    expect(next.body.pagination).toEqual({ limit: 2, hasMore: false, nextCursor: null });
+    const nextArgs = prismaMock.event.findMany.mock.calls.at(-1)![0];
+    // Archive pages run newest first, but the id tie-breaker stays ascending to
+    // match the cursor condition.
+    expect(nextArgs.orderBy).toEqual([{ startsAt: 'desc' }, { id: 'asc' }]);
+    expect(nextArgs.where.AND).toContainEqual({
+      OR: [{ startsAt: { lt: starts } }, { startsAt: starts, id: { gt: 'b' } }],
+    });
+
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    const high = await request(app).get('/api/v1/events?limit=500');
+    expect(high.body.pagination).toEqual({ limit: 100, hasMore: false, nextCursor: null });
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    const low = await request(app).get('/api/v1/events?limit=0');
+    expect(low.body.pagination.limit).toBe(1);
+    prismaMock.event.findMany.mockResolvedValueOnce([]);
+    const fallback = await request(app).get('/api/v1/events?limit=not-a-number');
+    expect(fallback.body.pagination.limit).toBe(50);
   });
 
   it('adds member RSVP status and my-events filtering', async () => {
@@ -151,6 +200,23 @@ describe('events', () => {
     expect(leak.status).toBe(400);
   });
 
+  it('rejects event creation when the host account is erased before the insert', async () => {
+    const token = loginAs();
+    const liveLock = { '?column?': 1, id: 'u1', deletedAt: null, password: 'hash:correct' };
+    prismaMock.user.findUnique.mockResolvedValue(user({ isVerified: true }));
+    prismaMock.$queryRaw
+      .mockResolvedValueOnce([liveLock])
+      .mockResolvedValueOnce([{ id: 'u1', deletedAt: NOW }]);
+    const deleted = await request(app).post('/api/v1/events').set(authHeader(token)).send(eventBody());
+    expect(deleted.status).toBe(401);
+    expect(prismaMock.event.create).not.toHaveBeenCalled();
+
+    prismaMock.$queryRaw.mockResolvedValueOnce([liveLock]).mockResolvedValueOnce([]);
+    const missing = await request(app).post('/api/v1/events').set(authHeader(token)).send(eventBody());
+    expect(missing.status).toBe(401);
+    expect(prismaMock.event.create).not.toHaveBeenCalled();
+  });
+
   it('creates a free event and invalidates the feed', async () => {
     const token = loginAs();
     prismaMock.user.findUnique.mockResolvedValue(user({ isVerified: true }));
@@ -159,6 +225,79 @@ describe('events', () => {
     expect(res.status).toBe(201);
     expect(res.body.data).toMatchObject({ id: 'e9', formattedPrice: 'Free' });
     expect(prismaMock.event.create.mock.calls[0][0].data.attendees.create.userId).toBe('u1');
+  });
+
+  it('pings IndexNow for created and edited events when a key is configured', async () => {
+    const token = loginAs();
+    const originalKey = config.indexNowKey;
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    vi.stubGlobal('fetch', fetchMock);
+    config.indexNowKey = 'indexnow-test-key';
+    try {
+      prismaMock.user.findUnique.mockResolvedValue(user({ isVerified: true }));
+      prismaMock.event.create.mockResolvedValue(event({ id: 'e9', hostId: 'u1', isFree: true }));
+      const created = await request(app).post('/api/v1/events').set(authHeader(token)).send(eventBody());
+      expect(created.status).toBe(201);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [endpoint, createInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(endpoint).toBe('https://api.indexnow.org/indexnow');
+      expect(JSON.parse(String(createInit.body))).toMatchObject({
+        host: 'web.example.test',
+        key: 'indexnow-test-key',
+        keyLocation: 'https://web.example.test/indexnow-test-key.txt',
+        urlList: [
+          'https://web.example.test/events/e9',
+          'https://web.example.test/sv/events/e9',
+          'https://web.example.test/en/events/e9',
+        ],
+      });
+
+      prismaMock.event.findUnique.mockResolvedValue(event({ hostId: 'u1' }));
+      prismaMock.event.update.mockResolvedValue(event({ hostId: 'u1', title: 'Updated' }));
+      prismaMock.eventAttendee.count.mockResolvedValue(0);
+      prismaMock.eventAttendee.findMany.mockResolvedValue([]);
+      const edited = await request(app)
+        .patch('/api/v1/events/e1')
+        .set(authHeader(token))
+        .send({ title: 'Updated' });
+      expect(edited.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const editInit = fetchMock.mock.calls[1][1] as RequestInit;
+      expect(JSON.parse(String(editInit.body)).urlList).toEqual([
+        'https://web.example.test/events/e1',
+        'https://web.example.test/sv/events/e1',
+        'https://web.example.test/en/events/e1',
+      ]);
+    } finally {
+      config.indexNowKey = originalKey;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not submit invite-only cancellations to IndexNow', async () => {
+    const token = loginAs();
+    const originalKey = config.indexNowKey;
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    vi.stubGlobal('fetch', fetchMock);
+    config.indexNowKey = 'indexnow-test-key';
+    try {
+      prismaMock.event.findUnique
+        .mockResolvedValueOnce(event({ hostId: 'u1', joinPolicy: 'INVITE_ONLY' }))
+        .mockResolvedValueOnce(event({ hostId: 'u1', joinPolicy: 'INVITE_ONLY' }))
+        .mockResolvedValue(event({ hostId: 'u1', joinPolicy: 'INVITE_ONLY' }));
+      prismaMock.event.update.mockResolvedValue(
+        event({ hostId: 'u1', joinPolicy: 'INVITE_ONLY', cancelledAt: NOW })
+      );
+      prismaMock.eventAttendee.findMany.mockResolvedValue([]);
+      prismaMock.emailOutbox.deleteMany.mockResolvedValue({ count: 0 });
+      prismaMock.event.count.mockResolvedValue(0);
+      const res = await request(app).delete('/api/v1/events/e1').set(authHeader(token));
+      expect(res.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      config.indexNowKey = originalKey;
+      vi.unstubAllGlobals();
+    }
   });
 
   it('guards event edits by ownership and lifecycle state', async () => {
@@ -177,6 +316,89 @@ describe('events', () => {
 
     prismaMock.event.findUnique.mockResolvedValueOnce(event({ hostId: 'u1', startsAt: new Date(Date.now() - 60_000), endsAt: null }));
     expect((await request(app).patch('/api/v1/events/e1').set(authHeader(token)).send({ title: 'New' })).status).toBe(409);
+  });
+
+  it('reserves the exclusive category for official Tillsamanas hosts on create', async () => {
+    const token = loginAs();
+    const post = (body: Record<string, unknown>) =>
+      request(app).post('/api/v1/events').set(authHeader(token)).send(body);
+
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ isVerified: true, email: 'host@example.test' })
+    );
+    const denied = await post(eventBody({ category: 'EXCLUSIVE' }));
+    expect(denied.status).toBe(403);
+    expect(denied.body).toMatchObject({
+      success: false,
+      code: 'EXCLUSIVE_CATEGORY_RESERVED',
+    });
+    expect(prismaMock.event.create).not.toHaveBeenCalled();
+
+    // A lookalike domain that merely contains the brand is not official.
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ isVerified: true, email: 'team@tillsamanas.se.evil.test' })
+    );
+    expect((await post(eventBody({ category: 'EXCLUSIVE' }))).status).toBe(403);
+
+    // Lowercase casing is canonicalised first, so it cannot bypass the guard.
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ isVerified: true, email: 'host@example.test' })
+    );
+    expect((await post(eventBody({ category: 'exclusive' }))).status).toBe(403);
+    expect(prismaMock.event.create).not.toHaveBeenCalled();
+
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ isVerified: true, email: 'team@tillsamanas.se' })
+    );
+    prismaMock.event.create.mockResolvedValueOnce(
+      event({ id: 'e9', hostId: 'u1', category: 'EXCLUSIVE' })
+    );
+    const allowed = await post(eventBody({ category: 'exclusive' }));
+    expect(allowed.status).toBe(201);
+    expect(prismaMock.event.create.mock.calls.at(-1)![0].data.category).toBe('EXCLUSIVE');
+  });
+
+  it('guards moving an event into the exclusive category on update', async () => {
+    const token = loginAs();
+    const patch = (body: Record<string, unknown>) =>
+      request(app).patch('/api/v1/events/e1').set(authHeader(token)).send(body);
+
+    prismaMock.event.findUnique.mockResolvedValue(event({ hostId: 'u1', category: 'CULTURE' }));
+    prismaMock.user.findUnique.mockResolvedValueOnce(user({ email: 'host@example.test' }));
+    const denied = await patch({ category: 'EXCLUSIVE' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('EXCLUSIVE_CATEGORY_RESERVED');
+    expect(prismaMock.event.update).not.toHaveBeenCalled();
+
+    prismaMock.event.findUnique.mockResolvedValue(event({ hostId: 'u1', category: 'CULTURE' }));
+    prismaMock.user.findUnique.mockResolvedValueOnce(null);
+    expect((await patch({ category: 'EXCLUSIVE' })).status).toBe(403);
+
+    prismaMock.event.findUnique.mockResolvedValue(event({ hostId: 'u1', category: 'CULTURE' }));
+    prismaMock.user.findUnique.mockResolvedValueOnce(user({ email: 'team@tillsamanas.se' }));
+    prismaMock.event.update.mockResolvedValueOnce(
+      event({ hostId: 'u1', category: 'EXCLUSIVE' })
+    );
+    const allowed = await patch({ category: 'EXCLUSIVE' });
+    expect(allowed.status).toBe(200);
+    expect(prismaMock.event.update.mock.calls.at(-1)![0].data.category).toBe('EXCLUSIVE');
+
+    // An event already in the category keeps it without a new permission check,
+    // so the platform can still edit it after an allowlist change.
+    prismaMock.event.findUnique.mockResolvedValue(
+      event({ hostId: 'u1', category: 'EXCLUSIVE' })
+    );
+    prismaMock.user.findUnique.mockClear();
+    prismaMock.event.update.mockResolvedValueOnce(
+      event({ hostId: 'u1', category: 'EXCLUSIVE', title: 'Renamed' })
+    );
+    const kept = await patch({ category: 'EXCLUSIVE', title: 'Renamed' });
+    expect(kept.status).toBe(200);
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.event.update.mock.calls.at(-1)![0].data).toMatchObject({
+      title: 'Renamed',
+      category: 'EXCLUSIVE',
+    });
   });
 
   it('rejects private leaks and invalid move times on update', async () => {
@@ -228,6 +450,25 @@ describe('events', () => {
       data: expect.objectContaining({ type: 'EVENT_UPDATED', userId: 'u2' }),
     }));
     expect(prismaMock.emailOutbox.createMany).toHaveBeenCalled();
+  });
+
+  it('coalesces repeated attendee update notices inside the cooldown', async () => {
+    const token = loginAs();
+    prismaMock.event.findUnique.mockResolvedValue(event({ hostId: 'u1' }));
+    prismaMock.event.update.mockResolvedValue(event({ hostId: 'u1', title: 'Updated title' }));
+    prismaMock.eventAttendee.count.mockResolvedValue(1);
+    prismaMock.eventAttendee.findMany.mockResolvedValue([
+      { user: { id: 'u2', email: 'u2@example.test', locale: 'en', emailNotifications: true, deletedAt: null } },
+    ]);
+    prismaMock.notification.findMany.mockResolvedValue([{ userId: 'u2' }]);
+    const res = await request(app)
+      .patch('/api/v1/events/e1')
+      .set(authHeader(token))
+      .send({ title: 'Updated title' });
+    expect(res.status).toBe(200);
+    expect(prismaMock.event.update).toHaveBeenCalled();
+    expect(prismaMock.notification.create).not.toHaveBeenCalled();
+    expect(prismaMock.emailOutbox.createMany).not.toHaveBeenCalled();
   });
 
   it('tracks every material change field and rejects a bad decision reason', async () => {
@@ -412,6 +653,28 @@ describe('events', () => {
     const declined = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
     expect(declined.status).toBe(409);
     expect(declined.body.code).toBe('RSVP_HOST_DECLINED');
+  });
+
+  it('rechecks a host block inside the join lock even when the host has no attendee row', async () => {
+    const token = loginAs();
+    prismaMock.event.findUnique
+      .mockResolvedValueOnce(event({ hostId: 'u2' }))
+      .mockResolvedValueOnce(event({ hostId: 'u2' }));
+    prismaMock.block.count.mockResolvedValue(0);
+    prismaMock.eventAttendee.findUnique.mockResolvedValue(null);
+    prismaMock.block.findFirst.mockResolvedValueOnce({ blockerId: 'u2' });
+    const res = await request(app).post('/api/v1/events/e1/rsvp').set(authHeader(token));
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('EVENT_UNAVAILABLE');
+    expect(prismaMock.block.findFirst).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { blockerId: 'u1', blockedId: 'u2' },
+          { blockerId: 'u2', blockedId: 'u1' },
+        ],
+      },
+      select: { blockerId: true },
+    });
   });
 
   it('blocks a join when another attendee is blocked', async () => {
@@ -797,11 +1060,51 @@ describe('events', () => {
     prismaMock.event.findUnique.mockResolvedValue(
       event({ hostId: 'u1', privateVenue: 'Secret', joinPolicy: 'OPEN' })
     );
-    const res = await request(app).get('/api/v1/events/e1/calendar.ics').set(authHeader(token));
+    const res = await request(app)
+      .get('/api/v1/events/e1/calendar.ics')
+      .set(authHeader(token))
+      .set('Origin', 'https://web.example.test');
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/calendar');
+    expect(res.headers['content-disposition']).toBe(
+      'attachment; filename="tillsamanas-e1.ics"'
+    );
+    expect(
+      String(res.headers['access-control-expose-headers']).toLowerCase()
+    ).toContain('content-disposition');
     expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.text).toContain('BEGIN:VCALENDAR');
+    expect(res.text).toContain(`URL:${config.publicWebUrl}/events/e1`);
+  });
+
+  it('points the calendar link at the localized event page and defaults unknown languages to Persian', async () => {
+    const cases = [
+      ['sv', `${config.publicWebUrl}/sv/events/cal-sv`],
+      ['en', `${config.publicWebUrl}/en/events/cal-en`],
+      ['de', `${config.publicWebUrl}/events/cal-de`],
+    ] as const;
+    for (const [lang, expectedUrl] of cases) {
+      const id = `cal-${lang}`;
+      prismaMock.event.findUnique.mockResolvedValueOnce(event({ id, joinPolicy: 'OPEN' }));
+      const res = await request(app).get(`/api/v1/events/${id}/calendar.ics?lang=${lang}`);
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`URL:${expectedUrl}`);
+      expect(res.text).not.toContain(`URL:${config.publicWebUrl}/events\r\n`);
+    }
+  });
+
+  it('links invite-only and demo calendars to the localized events list', async () => {
+    const cases = [
+      ['invite-sv', { joinPolicy: 'INVITE_ONLY' }, 'sv', '/sv/events'],
+      ['demo-en', { isDemo: true }, 'en', '/en/events'],
+      ['invite-fa', { joinPolicy: 'INVITE_ONLY' }, 'fa', '/events'],
+    ] as const;
+    for (const [id, fields, lang, path] of cases) {
+      prismaMock.event.findUnique.mockResolvedValueOnce(event({ id, ...fields }));
+      const res = await request(app).get(`/api/v1/events/${id}/calendar.ics?lang=${lang}`);
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`URL:${config.publicWebUrl}${path}\r\n`);
+    }
   });
 
   it('maps controller failures and the remaining lifecycle races', async () => {

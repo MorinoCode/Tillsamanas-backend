@@ -3,7 +3,7 @@ import { prisma } from '../../db/prisma';
 import { clearPendingMemberMail } from '../../services/emailOutbox';
 import { invalidPage, preferencesPage, unsubscribePage } from '../../services/emailPreferences';
 import {
-  preferencesUrl,
+  emailTokenHash,
   verifyPreferencesToken,
   type PreferencesScope,
 } from '../../services/emailTokens';
@@ -29,7 +29,7 @@ async function memberForToken(req: Request, scope: PreferencesScope) {
   if (!token) return null;
   const claim = verifyPreferencesToken(token, scope);
   if (!claim) return null;
-  return prisma.user.findFirst({
+  const user = await prisma.user.findFirst({
     where: { id: claim.userId, deletedAt: null },
     select: {
       id: true,
@@ -40,6 +40,13 @@ async function memberForToken(req: Request, scope: PreferencesScope) {
       eventReminders: true,
     },
   });
+  if (!user) return null;
+  // A link mailed to an old address stops working once the member changes
+  // email: its capability is bound to the address that received it.
+  if (claim.emailHash) {
+    if (!user.email || emailTokenHash(user.email) !== claim.emailHash) return null;
+  }
+  return user;
 }
 
 /**
@@ -158,7 +165,6 @@ export const EmailPreferencesController = {
       return res.type('html').send(
         unsubscribePage({
           token: tokenOf(req),
-          preferencesHref: preferencesUrl(user.id),
           lang: pageLanguage(req, user.locale),
           already,
         })
@@ -198,7 +204,6 @@ export const EmailPreferencesController = {
       return res.type('html').send(
         unsubscribePage({
           token: tokenOf(req),
-          preferencesHref: preferencesUrl(user.id),
           lang: pageLanguage(req, user.locale),
           already: false,
           done: true,

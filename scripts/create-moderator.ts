@@ -4,7 +4,6 @@
  */
 import bcrypt from 'bcryptjs';
 import { prisma } from '../src/db/prisma';
-import { createEnrollment } from '../src/services/moderatorMfa';
 
 async function main() {
   const email = process.env.MODERATOR_EMAIL?.trim().toLowerCase();
@@ -19,12 +18,8 @@ async function main() {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const existing = await prisma.moderator.findUnique({ where: { email } });
-  const rotateMfa = process.env.MODERATOR_ROTATE_MFA === '1';
-  const hasEnrollment = Boolean(existing?.mfaEnabled && existing?.totpSecretEnc);
-  const enrollment = hasEnrollment && !rotateMfa ? null : createEnrollment(email);
-  // The credential write and both revocations are one transaction: a partial
-  // failure must not leave the new password/MFA live with old sessions alive.
+  // The credential write and session revocation are one transaction so a
+  // partial failure cannot leave the new password live with old sessions alive.
   const moderator = await prisma.$transaction(async (tx) => {
     const row = await tx.moderator.upsert({
       where: { email },
@@ -32,37 +27,18 @@ async function main() {
         passwordHash,
         name,
         isActive: true,
-        ...(enrollment
-          ? {
-              mfaEnabled: true,
-              totpSecretEnc: enrollment.encryptedSecret,
-              recoveryCodeHashes: enrollment.recoveryCodeHashes,
-              mfaEnrolledAt: new Date(),
-              lastTotpStep: null,
-            }
-          : {}),
       },
       create: {
         email,
         passwordHash,
         name,
-        mfaEnabled: true,
-        totpSecretEnc: enrollment!.encryptedSecret,
-        recoveryCodeHashes: enrollment!.recoveryCodeHashes,
-        mfaEnrolledAt: new Date(),
       },
-      select: { id: true, email: true, name: true, mfaEnabled: true },
+      select: { id: true, email: true, name: true },
     });
     await tx.moderatorSession.updateMany({
       where: { moderatorId: row.id, revokedAt: null },
       data: { revokedAt: new Date(), revokedReason: 'credential_rotation' },
     });
-    await tx.moderatorMfaChallenge.updateMany({
-      where: { moderatorId: row.id, usedAt: null },
-      data: { usedAt: new Date() },
-    });
-    // Test-only fault injection, deliberately after both revocation writes:
-    // proves the whole credential + revocation transaction rolls back.
     if (
       process.env.NODE_ENV === 'test' &&
       process.env.MODERATOR_CLI_TEST_FAIL_BEFORE_COMMIT === '1'
@@ -72,14 +48,6 @@ async function main() {
     return row;
   });
   console.log(`Moderator ready: ${moderator.email} (${moderator.id})`);
-  if (enrollment) {
-    console.log('\nMFA enrolled. Store these recovery codes offline and never commit them:');
-    for (const code of enrollment.recoveryCodes) console.log(`  ${code}`);
-    console.log(`\nAuthenticator URI: ${enrollment.uri}`);
-    console.log('This is the only time the recovery codes are shown.\n');
-  } else {
-    console.log('Existing TOTP enrollment retained. Set MODERATOR_ROTATE_MFA=1 to rotate it.');
-  }
   await prisma.$disconnect();
 }
 

@@ -5,13 +5,8 @@ import { calculateDistanceKm } from '../../src/utils/distance';
 import { httpError } from '../../src/utils/httpError';
 import { generateToken, verifyToken } from '../../src/utils/jwt';
 import { formatLocation } from '../../src/utils/location';
-import {
-  generateModeratorChallenge,
-  generateModeratorToken,
-  verifyModeratorChallenge,
-  verifyModeratorToken,
-  MFA_CHALLENGE_TTL_MS,
-} from '../../src/utils/moderatorJwt';
+import { generateModeratorToken, verifyModeratorToken } from '../../src/utils/moderatorJwt';
+import { isOfficialHostEmail } from '../../src/utils/officialHost';
 import { routeLabel } from '../../src/utils/routeLabel';
 import { serializeUser } from '../../src/utils/serializeUser';
 import { withTimeout } from '../../src/utils/timeout';
@@ -63,6 +58,26 @@ describe('formatLocation', () => {
   });
 });
 
+describe('isOfficialHostEmail', () => {
+  it('accepts only exact official domains, ignoring case and outer spaces', () => {
+    expect(isOfficialHostEmail('Sam@Tillsamanas.se')).toBe(true);
+    expect(isOfficialHostEmail('  team@tillsamanas.se ')).toBe(true);
+    expect(isOfficialHostEmail('host@example.test')).toBe(false);
+    expect(isOfficialHostEmail('team@not-tillsamanas.se')).toBe(false);
+    expect(isOfficialHostEmail('team@tillsamanas.se.evil.test')).toBe(false);
+    expect(isOfficialHostEmail('team@sub.tillsamanas.se')).toBe(false);
+  });
+
+  it('rejects missing or malformed addresses', () => {
+    expect(isOfficialHostEmail(null)).toBe(false);
+    expect(isOfficialHostEmail(undefined)).toBe(false);
+    expect(isOfficialHostEmail('')).toBe(false);
+    expect(isOfficialHostEmail('plainaddress')).toBe(false);
+    expect(isOfficialHostEmail('@tillsamanas.se')).toBe(false);
+    expect(isOfficialHostEmail('team@')).toBe(false);
+  });
+});
+
 describe('serializeUser', () => {
   const base = {
     id: 'user-1',
@@ -74,6 +89,12 @@ describe('serializeUser', () => {
     const result = serializeUser(base);
     expect(result).not.toHaveProperty('password');
     expect(result).toMatchObject({ id: 'user-1', name: 'Sara' });
+  });
+
+  it('derives the exclusive hosting capability from the account email', () => {
+    expect(serializeUser({ ...base, email: 'team@tillsamanas.se' }).canHostExclusive).toBe(true);
+    expect(serializeUser({ ...base, email: 'host@example.test' }).canHostExclusive).toBe(false);
+    expect(serializeUser(base).canHostExclusive).toBe(false);
   });
 
   it('normalises a comma-separated list and drops non-strings', () => {
@@ -201,27 +222,12 @@ describe('moderatorJwt', () => {
     expect(() => verifyModeratorToken(wrong)).toThrow('Invalid moderator token');
   });
 
-  it('exposes the shared five-minute MFA challenge TTL', () => {
-    expect(MFA_CHALLENGE_TTL_MS).toBe(300_000);
-    const token = generateModeratorChallenge('mod-1', 'challenge-1');
-    expect(verifyModeratorChallenge(token)).toMatchObject({
-      moderatorId: 'mod-1',
-      challengeId: 'challenge-1',
-      scope: 'mfa_challenge',
-    });
-  });
-
-  it('refuses a challenge token presented as a session token', () => {
-    const challenge = generateModeratorChallenge('mod-1', 'challenge-1');
-    expect(() => verifyModeratorToken(challenge)).toThrow();
-  });
-
-  it('refuses a challenge with the wrong scope', () => {
+  it('refuses a correctly signed token without session identifiers', () => {
     const wrong = jwt.sign(
-      { moderatorId: 'm', challengeId: 'c', scope: 'moderator' },
+      { scope: 'moderator' },
       config.moderatorJwtSecret,
-      { audience: 'tillsamanas-moderator-mfa' }
+      { audience: 'tillsamanas-moderator' }
     );
-    expect(() => verifyModeratorChallenge(wrong)).toThrow('Invalid moderator MFA challenge');
+    expect(() => verifyModeratorToken(wrong)).toThrow('Invalid moderator token');
   });
 });

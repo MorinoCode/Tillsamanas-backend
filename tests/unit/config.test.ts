@@ -5,6 +5,8 @@ vi.mock('dotenv', () => ({ default: { config: () => ({ parsed: {} }) } }));
 const MANAGED = [
   'NODE_ENV',
   'PORT',
+  'DATABASE_URL',
+  'POSTGRES_PASSWORD',
   'JWT_SECRET',
   'JWT_ACCESS_EXPIRES_IN',
   'REFRESH_TOKEN_TTL_DAYS',
@@ -14,6 +16,7 @@ const MANAGED = [
   'AUTH_REFRESH_COOKIE',
   'PUBLIC_WEB_URL',
   'PUBLIC_API_URL',
+  'INDEXNOW_KEY',
   'REPORT_NOTIFICATION_EMAIL',
   'REPORT_SLA_HOURS',
   'EMAIL_WORKER',
@@ -28,11 +31,10 @@ const MANAGED = [
   'MAIL_CANARY_MAX_AGE_HOURS',
   'MAIL_CANARY_DISABLED',
   'MODERATOR_JWT_SECRET',
-  'MODERATOR_MFA_KEY',
-  'MEMBER_MFA_KEY',
   'WEBAUTHN_RP_ID',
   'WEBAUTHN_ORIGIN',
   'WEBAUTHN_RP_NAME',
+  'ANDROID_CERT_SHA256',
   'MODERATOR_JWT_EXPIRES_IN',
   'MODERATION_IP_ALLOWLIST',
   'MODERATION_TRUSTED_PROXY_IPS',
@@ -69,7 +71,6 @@ const PRODUCTION = {
   NODE_ENV: 'production',
   JWT_SECRET: 'x'.repeat(40),
   MODERATOR_JWT_SECRET: 'm'.repeat(40),
-  MODERATOR_MFA_KEY: 'k'.repeat(40),
   APPEAL_SECRET: 'a'.repeat(40),
   MAIL_TRANSPORT: 'http',
   MAIL_PROVIDER: 'resend',
@@ -121,43 +122,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-describe('member MFA configuration', () => {
-  it('falls back to the moderator key and derives WebAuthn defaults', async () => {
-    const { config } = await load({ MEMBER_MFA_KEY: '' });
-    expect(config.memberMfaKey).toBe(config.moderatorMfaKey);
-    expect(config.webauthn).toEqual({
-      rpId: 'localhost',
-      origin: 'http://localhost:3344',
-      rpName: 'Tillsamanas',
-    });
-  });
-
-  it('refuses a short member key in production', async () => {
-    await expect(
-      production({ MEMBER_MFA_KEY: 'short' })
-    ).rejects.toThrow(/MEMBER_MFA_KEY \(at least 32 characters\)/);
-  });
-
-  it('accepts explicit WebAuthn values and survives an invalid public web URL', async () => {
-    const explicit = await load({
-      MEMBER_MFA_KEY: 'member-key',
-      WEBAUTHN_RP_ID: 'login.example.test',
-      WEBAUTHN_ORIGIN: 'https://login.example.test',
-      WEBAUTHN_RP_NAME: 'Example',
-    });
-    expect(explicit.config.memberMfaKey).toBe('member-key');
-    expect(explicit.config.webauthn).toEqual({
-      rpId: 'login.example.test',
-      origin: 'https://login.example.test',
-      rpName: 'Example',
-    });
-
-    const fallback = await load({ PUBLIC_WEB_URL: 'not a url' });
-    expect(fallback.config.webauthn.origin).toBe('http://localhost:3344');
-    expect(fallback.config.webauthn.rpId).toBe('localhost');
-  });
-});
-
 describe('development defaults', () => {
   it('boots with safe local defaults and no production secrets', async () => {
     const { config } = await load();
@@ -193,6 +157,15 @@ describe('development defaults', () => {
     expect(config.moderationConsoleUrl).toBe(
       'http://localhost:4000/api/v1/moderation/console'
     );
+    expect(config.indexNowKey).toBe('');
+  });
+
+  it('reads an optional IndexNow key and rejects a malformed one', async () => {
+    const { config } = await load({ INDEXNOW_KEY: 'abc12345-key' });
+    expect(config.indexNowKey).toBe('abc12345-key');
+
+    await expect(load({ INDEXNOW_KEY: 'short' })).rejects.toThrow(/INDEXNOW_KEY/);
+    await expect(load({ INDEXNOW_KEY: 'has space' })).rejects.toThrow(/INDEXNOW_KEY/);
   });
 
   it('falls back to development when NODE_ENV is unset', async () => {
@@ -440,12 +413,60 @@ describe('production refuses unsafe configuration', () => {
     await expect(errorOf(production({ MODERATOR_JWT_SECRET: 'short' }))).resolves.toMatch(
       /MODERATOR_JWT_SECRET/
     );
-    await expect(errorOf(production({ MODERATOR_MFA_KEY: 'short' }))).resolves.toMatch(
-      /MODERATOR_MFA_KEY/
-    );
     await expect(errorOf(production({ APPEAL_SECRET: 'short' }))).resolves.toMatch(
       /APPEAL_SECRET/
     );
+  });
+
+  it('rejects documented placeholder secrets in production', async () => {
+    const placeholder = 'replace-with-a-long-random-string';
+    await expect(errorOf(production({ JWT_SECRET: placeholder }))).resolves.toMatch(
+      /JWT_SECRET must be set to a random string/
+    );
+    await expect(
+      errorOf(production({ JWT_SECRET: 'dev-only-tillsamanas-insecure-secret' }))
+    ).resolves.toMatch(/JWT_SECRET must be set to a random string/);
+    await expect(
+      errorOf(production({ JWT_SECRET: 'not-a-placeholder-but-change-me-inside-long' }))
+    ).resolves.toMatch(/JWT_SECRET must be set to a random string/);
+    await expect(errorOf(production({ MODERATOR_JWT_SECRET: placeholder }))).resolves.toMatch(
+      /MODERATOR_JWT_SECRET/
+    );
+    await expect(errorOf(production({ APPEAL_SECRET: placeholder }))).resolves.toMatch(
+      /APPEAL_SECRET/
+    );
+    await expect(errorOf(production({ EMAIL_PREFERENCES_SECRET: placeholder }))).resolves.toMatch(
+      /EMAIL_PREFERENCES_SECRET/
+    );
+    await expect(errorOf(production({ METRICS_TOKEN: placeholder }))).resolves.toMatch(
+      /METRICS_TOKEN/
+    );
+    // Real random values still boot with metrics and a separate email key.
+    await expect(
+      production({
+        EMAIL_PREFERENCES_SECRET: 'p'.repeat(40),
+        METRICS_TOKEN: 't'.repeat(40),
+      })
+    ).resolves.toBeDefined();
+  });
+
+  it('rejects documented database placeholder passwords in production', async () => {
+    await expect(
+      errorOf(
+        production({
+          DATABASE_URL: 'postgresql://u:change-me@db.example.test:5432/app?schema=public',
+        })
+      )
+    ).resolves.toMatch(/DATABASE_URL must not use a documented placeholder/);
+    await expect(errorOf(production({ POSTGRES_PASSWORD: 'change-me' }))).resolves.toMatch(
+      /POSTGRES_PASSWORD must not use a documented placeholder/
+    );
+    await expect(
+      production({
+        DATABASE_URL: 'postgresql://u:random-pass@db.example.test:5432/app?schema=public',
+        POSTGRES_PASSWORD: 'random-pass',
+      })
+    ).resolves.toBeDefined();
   });
 
   it('treats an empty production secret as missing', async () => {
@@ -454,9 +475,6 @@ describe('production refuses unsafe configuration', () => {
     );
     await expect(errorOf(production({ MODERATOR_JWT_SECRET: '' }))).resolves.toMatch(
       /MODERATOR_JWT_SECRET/
-    );
-    await expect(errorOf(production({ MODERATOR_MFA_KEY: '' }))).resolves.toMatch(
-      /MODERATOR_MFA_KEY/
     );
   });
 

@@ -59,6 +59,13 @@ services:
       NEXT_PUBLIC_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
       # Server components must use the compose network, not the browser origin.
       API_INTERNAL_URL: ${WEB_API_INTERNAL_URL:-http://lb/api/v1}
+      # Serves /<key>.txt for IndexNow when the same value is set on the API.
+      INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+      # Mobile association files: AASA and assetlinks.json read these at request
+      # time. Keep ANDROID_CERT_SHA256 the same value the API receives below so
+      # published assetlinks fingerprints match the origins derived for WebAuthn.
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256:-}
     depends_on:
       lb:
         condition: service_started
@@ -105,6 +112,7 @@ services:
       # have to point where people can actually open them.
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-}
+      INDEXNOW_KEY: ${INDEXNOW_KEY:-}
       MAIL_TRANSPORT: http
       # Passed through explicitly. Config refuses to boot without a provider
       # key, so report alerts and bounce suppression cannot be silently off.
@@ -136,12 +144,21 @@ services:
       # Production refuses to boot without a moderator secret and an operator
       # network, so these must be passed through as well.
       MODERATOR_JWT_SECRET: ${MODERATOR_JWT_SECRET:-}
-      MODERATOR_MFA_KEY: ${MODERATOR_MFA_KEY:-}
       MODERATOR_JWT_EXPIRES_IN: ${MODERATOR_JWT_EXPIRES_IN:-30m}
       MODERATOR_SESSION_IDLE_MINUTES: ${MODERATOR_SESSION_IDLE_MINUTES:-30}
       MODERATOR_SESSION_ABSOLUTE_HOURS: ${MODERATOR_SESSION_ABSOLUTE_HOURS:-8}
       MODERATOR_REAUTH_MINUTES: ${MODERATOR_REAUTH_MINUTES:-5}
       MODERATOR_AUTH_EVENT_RETENTION_DAYS: ${MODERATOR_AUTH_EVENT_RETENTION_DAYS:-180}
+      # WebAuthn relying party and Android passkey origins for
+      # config.webauthn.expectedOrigins. Empty WEBAUTHN_* values fall back to
+      # PUBLIC_WEB_URL; ANDROID_CERT_SHA256 (the same colon-separated
+      # fingerprints assetlinks.json uses) adds the android:apk-key-hash
+      # origins the Android WebView sends. Malformed entries refuse boot.
+      # Passkey verification endpoints are currently removed.
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-}
+      ANDROID_CERT_SHA256: ${ANDROID_CERT_SHA256:-}
       MODERATION_IP_ALLOWLIST: ${MODERATION_IP_ALLOWLIST:-}
       # The nginx container is the only component allowed to supply
       # X-Forwarded-For. The backend itself is expose-only, not published.
@@ -199,7 +216,7 @@ services:
     ports:
       # Local operations only by default. The API reaches Postgres over the
       # compose network; publishing this port on 0.0.0.0 would let anyone
-      # bypass MFA, sessions and the moderation allowlist by connecting to the
+      # bypass moderator sessions and the allowlist by connecting to the
       # database. A production deployment may override POSTGRES_BIND_IP to a
       # private interface/security-group address, never a public one.
       - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
