@@ -1,37 +1,14 @@
 import { NextFunction, Response } from 'express';
-import { isIP } from 'net';
 import { z } from 'zod';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
-import { getVapidPublicKey, isPushConfigured } from '../../services/pushNotifications';
+import {
+  getVapidPublicKey,
+  isPushConfigured,
+  isPushServiceEndpoint,
+} from '../../services/pushNotifications';
 
 const MAX_SUBSCRIPTIONS_PER_USER = 10;
-
-function isSafePushEndpoint(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
-    const host = parsed.hostname.toLowerCase();
-    const unbracketed = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-    if (
-      !host ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      isIP(unbracketed) !== 0 ||
-      /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|\[(?:fe[89ab]|fc|fd|::|0*:))/i.test(
-        host
-      )
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const subscribeSchema = z
   .object({
@@ -41,7 +18,7 @@ const subscribeSchema = z
       .trim()
       .min(10)
       .max(2000)
-      .refine(isSafePushEndpoint, { message: 'Push endpoint must be a public https URL' }),
+      .refine(isPushServiceEndpoint, { message: 'Push endpoint must belong to a browser push service' }),
     p256dh: z.string().trim().min(1).max(500).optional(),
     auth: z.string().trim().min(1).max(500).optional(),
     fcmToken: z.string().trim().min(1).max(1000).optional(),

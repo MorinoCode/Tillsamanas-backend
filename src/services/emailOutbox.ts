@@ -1,9 +1,11 @@
 import { config } from '../config';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import { sendMail } from './mailer';
 import { eventReminderEmail, memberMailFooter } from './emailTemplates';
 import { isLanguage } from './lang';
 import { formatLocation } from '../utils/location';
+import { formatWhen } from '../utils/stockholm';
 import { eventEmailVenue } from './eventVisibility';
 import { preferencesUrl, unsubscribeUrl } from './emailTokens';
 import { captureBackgroundError } from './errorTracking';
@@ -121,6 +123,8 @@ export const MEMBER_MAIL_KINDS = [
   'event_reminder',
   'event_updated',
   'event_cancelled',
+  'event_rsvp',
+  'weekly_digest',
   'invite_received',
   'invite_accepted',
 ] as const;
@@ -184,11 +188,16 @@ export async function processEmailOutbox(limit = 20): Promise<number> {
     data: { status: 'PENDING', nextAttemptAt: new Date() },
   });
 
-  const due = await prisma.emailOutbox.findMany({
-    where: { status: 'PENDING', nextAttemptAt: { lte: new Date() } },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
-  });
+  const nextBatch = (kind: Prisma.StringFilter) =>
+    prisma.emailOutbox.findMany({
+      where: { status: 'PENDING', nextAttemptAt: { lte: new Date() }, kind },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+  // Thursday's weekly emails can be thousands of rows. They go only when nothing
+  // else waits, so a password reset is never stuck behind them.
+  const urgent = await nextBatch({ not: 'weekly_digest' });
+  const due = urgent.length > 0 ? urgent : await nextBatch({ equals: 'weekly_digest' });
 
   let sent = 0;
   for (const row of due) {
@@ -241,14 +250,6 @@ export async function processEmailOutbox(limit = 20): Promise<number> {
     }
   }
   return sent;
-}
-
-function formatWhen(instant: Date, locale: string): string {
-  return new Intl.DateTimeFormat(locale, {
-    dateStyle: 'full',
-    timeStyle: 'short',
-    timeZone: 'Europe/Stockholm',
-  }).format(instant);
 }
 
 /**
@@ -309,7 +310,17 @@ export async function createDueEventReminders(now = new Date()): Promise<number>
     blocks.map((block) => `${block.blockerId}:${block.blockedId}`)
   );
 
-  let queued = 0;
+  const rows: Array<{
+    to: string;
+    subject: string;
+    text: string;
+    kind: string;
+    userId: string;
+    locale: Language;
+    dedupeKey: string;
+    nextAttemptAt: Date;
+  }> = [];
+  const nextAttemptAt = new Date();
   for (const event of events) {
     for (const { user } of event.attendees) {
       if (user.deletedAt || !user.email || !user.emailNotifications || !user.eventReminders) {
@@ -326,7 +337,7 @@ export async function createDueEventReminders(now = new Date()): Promise<number>
       const icsUrl = `${config.publicApiUrl}/events/${event.id}/calendar.ics`;
       const location = formatLocation(eventEmailVenue(event, true), event.city, lang);
       const template = eventReminderEmail(lang, event.title, when, location, icsUrl);
-      await enqueueEmail({
+      rows.push({
         to: user.email,
         subject: template.subject,
         text: template.text,
@@ -336,11 +347,21 @@ export async function createDueEventReminders(now = new Date()): Promise<number>
         // The start instant is part of the key: a rescheduled event deserves a
         // new reminder, while re-running the scan for the same time does not.
         dedupeKey: `event-reminder:${event.id}:${user.id}:${event.startsAt.getTime()}`,
+        nextAttemptAt,
       });
-      queued += 1;
     }
   }
-  return queued;
+
+  let insertedAny = false;
+  for (let offset = 0; offset < rows.length; offset += 500) {
+    const inserted = await prisma.emailOutbox.createMany({
+      data: rows.slice(offset, offset + 500),
+      skipDuplicates: true,
+    });
+    if (inserted.count > 0) insertedAny = true;
+  }
+  if (insertedAny) kickEmailOutbox();
+  return rows.length;
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -353,9 +374,12 @@ let timer: NodeJS.Timeout | null = null;
 export async function clearPendingEventReminders(eventId: string): Promise<number> {
   const result = await prisma.emailOutbox.deleteMany({
     where: {
-      kind: 'event_reminder',
       status: { in: ['PENDING', 'SENDING'] },
-      dedupeKey: { startsWith: `event-reminder:${eventId}:` },
+      OR: [
+        { kind: 'event_reminder', dedupeKey: { startsWith: `event-reminder:${eventId}:` } },
+        // A queued weekly email may still advertise the old event.
+        { kind: 'weekly_digest', text: { contains: eventId } },
+      ],
     },
   });
   return result.count;
@@ -382,8 +406,15 @@ export async function clearPendingMemberMail(
   return result.count;
 }
 
+/** Removes a queued weekly email for a member who just turned it off. */
+export async function clearPendingDigest(userId: string): Promise<void> {
+  await prisma.emailOutbox.deleteMany({
+    where: { userId, kind: 'weekly_digest', status: { in: ['PENDING', 'SENDING'] } },
+  });
+}
+
 /**
- * Removes unsent event mail (reminder, update, cancellation) for a blocked
+ * Removes unsent event mail (reminder, update, cancellation, RSVP answer) for a blocked
  * member. Matches the owner id as well as the address, case-insensitively, so
  * legacy mixed-case rows and rows without an address are covered too.
  */
@@ -395,7 +426,9 @@ export async function clearPendingEventMail(
   const result = await client.emailOutbox.deleteMany({
     where: {
       status: { in: ['PENDING', 'SENDING'] },
-      kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+      kind: {
+        in: ['event_reminder', 'event_updated', 'event_cancelled', 'event_rsvp', 'weekly_digest'],
+      },
       OR: [
         { userId },
         ...(email
@@ -407,7 +440,7 @@ export async function clearPendingEventMail(
   return result.count;
 }
 
-export function startEmailWorker(): () => void {
+export function startEmailWorker(scheduled: () => Promise<unknown> = async () => 0): () => void {
   if (!config.emailWorker) {
     console.info('[mail] worker disabled (EMAIL_WORKER=off)');
     return () => {};
@@ -419,6 +452,7 @@ export function startEmailWorker(): () => void {
     try {
       await processEmailOutbox();
       await createDueEventReminders();
+      await scheduled();
     } catch (err) {
       // The worker must never take the API down; the next tick retries.
       console.error('[mail] worker tick failed:', (err as Error).message);

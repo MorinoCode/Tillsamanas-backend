@@ -30,9 +30,10 @@ export const registerSchema = z.object({
     .string()
     .min(8, 'Password must be at least 8 characters')
     .max(200, 'Password must be at most 200 characters'),
-  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
-  // Asked at sign-up. The API used to invent 27 for every account.
-  age: z.coerce.number().int().min(16, 'You must be at least 16').max(99),
+  // Onboarding asks for both. Until they are stored, requireAuth keeps the
+  // account out of every member route.
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
+  age: z.coerce.number().int().min(16, 'You must be at least 16').max(99).optional(),
   city: z.string().trim().min(1).max(80).optional(),
   acceptGuidelines: z.literal(true, {
     error: 'You must accept the community guidelines',

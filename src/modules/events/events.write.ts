@@ -4,6 +4,7 @@ import { AuthenticatedRequest } from '../../middlewares/auth';
 import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { clearPendingEventReminders } from '../../services/emailOutbox';
 import { cancelEventAndNotify } from '../../services/eventLifecycle';
+import { emitEventChatChanged, postEventSystemMessage } from '../../services/eventSystemMessages';
 import type { EventChange } from '../../services/emailTemplates';
 import { notifyEventAttendees } from '../../services/notifications';
 import {
@@ -110,17 +111,22 @@ export const writeHandlers = {
               },
             },
             select: { followerId: true },
+            take: 1000,
           })
         )
           .then(async (followers) => {
             if (!Array.isArray(followers) || followers.length === 0) return;
-            await prisma.notification.createMany({
-              data: followers.map((f) => ({
-                userId: f.followerId,
-                type: 'HOST_NEW_EVENT',
-                data: JSON.stringify({ eventId: event.id, eventTitle: event.title }),
-              })),
-            });
+            const payload = JSON.stringify({ eventId: event.id, eventTitle: event.title });
+            for (let offset = 0; offset < followers.length; offset += 500) {
+              const chunk = followers.slice(offset, offset + 500);
+              await prisma.notification.createMany({
+                data: chunk.map((f) => ({
+                  userId: f.followerId,
+                  type: 'HOST_NEW_EVENT',
+                  data: payload,
+                })),
+              });
+            }
           })
           .catch(() => {});
       }
@@ -272,6 +278,14 @@ export const writeHandlers = {
         materialChanges.push('price');
       }
 
+      // The chat announces only what moves people: when and where.
+      const chatChange = [
+        materialChanges.includes('time') ? 'time' : null,
+        materialChanges.includes('venue') || materialChanges.includes('city') ? 'place' : null,
+      ]
+        .filter(Boolean)
+        .join(',');
+
       const updated = await prisma
         .$transaction(async (tx) => {
           // The same per-event lock used by RSVP and cancellation makes
@@ -313,6 +327,14 @@ export const writeHandlers = {
                 `Capacity cannot be lower than the ${attending} people already attending`
               );
             }
+          }
+          if (chatChange) {
+            await postEventSystemMessage(tx, {
+              eventId: id,
+              senderId: hostId,
+              type: 'EVENT_CHANGED',
+              detail: chatChange,
+            });
           }
           return tx.event.update({
             where: { id },
@@ -369,6 +391,7 @@ export const writeHandlers = {
           message: 'Capacity cannot be lower than the people already attending',
         });
       }
+      if (chatChange) emitEventChatChanged(id);
       // Title, venue, time and capacity all appear in the public feed.
       await invalidatePublicCache();
       // Edited pages are re-crawled sooner when IndexNow is configured.

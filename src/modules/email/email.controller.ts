@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../../db/prisma';
-import { clearPendingMemberMail } from '../../services/emailOutbox';
+import { clearPendingDigest, clearPendingMemberMail } from '../../services/emailOutbox';
 import { invalidPage, preferencesPage, unsubscribePage } from '../../services/emailPreferences';
 import {
   emailTokenHash,
@@ -38,6 +38,7 @@ async function memberForToken(req: Request, scope: PreferencesScope) {
       locale: true,
       emailNotifications: true,
       eventReminders: true,
+      weeklyDigest: true,
     },
   });
   if (!user) return null;
@@ -83,6 +84,7 @@ export const EmailPreferencesController = {
             name: user.name,
             emailNotifications: user.emailNotifications,
             eventReminders: user.eventReminders,
+            weeklyDigest: user.weeklyDigest,
           },
         });
       }
@@ -93,6 +95,7 @@ export const EmailPreferencesController = {
           name: user.name,
           emailNotifications: user.emailNotifications,
           eventReminders: user.eventReminders,
+          weeklyDigest: user.weeklyDigest,
           lang,
         })
       );
@@ -113,10 +116,14 @@ export const EmailPreferencesController = {
       const eventReminders = isJson
         ? req.body?.eventReminders === true
         : req.body?.eventReminders === 'on';
+      const weeklyDigest = isJson
+        ? // An older client that does not send it leaves the choice alone.
+          (req.body?.weeklyDigest ?? user.weeklyDigest) === true
+        : req.body?.weeklyDigest === 'on';
 
       await prisma.user.update({
         where: { id: user.id },
-        data: { emailNotifications, eventReminders },
+        data: { emailNotifications, eventReminders, weeklyDigest },
       });
 
       // Clear queued mail for the state the member just saved, not for the
@@ -129,11 +136,13 @@ export const EmailPreferencesController = {
         await clearPendingMemberMail(user.email, true);
       }
 
+      if (user.weeklyDigest && !weeklyDigest) await clearPendingDigest(user.id);
+
       hardenPage(res);
       if (isJson) {
         return res.status(200).json({
           success: true,
-          data: { emailNotifications, eventReminders },
+          data: { emailNotifications, eventReminders, weeklyDigest },
         });
       }
       return res.type('html').send(
@@ -142,6 +151,7 @@ export const EmailPreferencesController = {
           name: user.name,
           emailNotifications,
           eventReminders,
+          weeklyDigest,
           lang: pageLanguage(req, user.locale),
           saved: true,
         })
@@ -186,7 +196,7 @@ export const EmailPreferencesController = {
 
       await prisma.user.update({
         where: { id: user.id },
-        data: { emailNotifications: false, eventReminders: false },
+        data: { emailNotifications: false, eventReminders: false, weeklyDigest: false },
       });
       if (user.email) {
         await clearPendingMemberMail(user.email, false);
@@ -198,7 +208,7 @@ export const EmailPreferencesController = {
       if (req.accepts(['html', 'json']) === 'json') {
         return res.status(200).json({
           success: true,
-          data: { emailNotifications: false, eventReminders: false },
+          data: { emailNotifications: false, eventReminders: false, weeklyDigest: false },
         });
       }
       return res.type('html').send(

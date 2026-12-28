@@ -525,6 +525,7 @@ NODE_ENV=test RATE_LIMITS_DISABLED=1 PORT=4000 node dist/server.js
 npm run test:e2e           # against http://127.0.0.1:4000
 E2E_ORIGIN=http://host:4000 npm run test:e2e
 npm run test:safety        # the 40-check safety/access suite
+npm run test:event-management  # my events, chat, comments, guest removal, delete
 ```
 
 The two-replica gate brings up its own stack (two addressable API containers,

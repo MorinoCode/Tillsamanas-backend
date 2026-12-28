@@ -74,6 +74,8 @@ async function register(label, password) {
     password,
     name: `DR ${label}`,
     age: 30,
+    city: 'Stockholm',
+    interests: ['Coffee / Fika'],
     acceptGuidelines: true,
     lang: 'en',
   });

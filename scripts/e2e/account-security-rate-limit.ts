@@ -55,6 +55,7 @@ async function main(): Promise<void> {
       password: PASSWORD,
       name: `Rate ${RUN_ID}`,
       city: 'Stockholm',
+      interests: ['Coffee / Fika'],
       age: 30,
       acceptGuidelines: true,
       lang: 'en',

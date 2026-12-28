@@ -99,6 +99,7 @@ export const recoveryHandlers = {
           where: { userId, revokedAt: null },
           data: revokedSessionData(),
         });
+        await tx.pushSubscription.deleteMany({ where: { userId } });
         await tx.emailChangeRequest.deleteMany({ where: { userId } });
         return true;
       });
@@ -228,6 +229,7 @@ export const recoveryHandlers = {
           },
           data: revokedSessionData(),
         });
+        await tx.pushSubscription.deleteMany({ where: { userId: user.id } });
         // Rotating the password must also invalidate any pending two-sided
         // email change: its links were issued under the old credential state.
         await tx.emailChangeRequest.deleteMany({ where: { userId: user.id } });

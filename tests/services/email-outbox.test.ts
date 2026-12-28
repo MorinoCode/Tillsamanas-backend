@@ -600,9 +600,11 @@ describe('event reminders', () => {
   it('clears reminders for one event and both opt-out scopes', async () => {
     await expect(clearPendingEventReminders('e1')).resolves.toBe(3);
     expect(serviceDb.emailOutbox.deleteMany.mock.calls[0][0].where).toEqual({
-      kind: 'event_reminder',
       status: { in: ['PENDING', 'SENDING'] },
-      dedupeKey: { startsWith: 'event-reminder:e1:' },
+      OR: [
+        { kind: 'event_reminder', dedupeKey: { startsWith: 'event-reminder:e1:' } },
+        { kind: 'weekly_digest', text: { contains: 'e1' } },
+      ],
     });
 
     await expect(clearPendingMemberMail('Member@Example.test', true)).resolves.toBe(3);
@@ -617,6 +619,8 @@ describe('event reminders', () => {
         'event_reminder',
         'event_updated',
         'event_cancelled',
+        'event_rsvp',
+        'weekly_digest',
         'invite_received',
         'invite_accepted',
       ],
@@ -668,7 +672,7 @@ describe('event reminders', () => {
     await expect(clearPendingEventMail('u2', 'Mixed@Example.test')).resolves.toBe(3);
     expect(serviceDb.emailOutbox.deleteMany.mock.calls[0][0].where).toEqual({
       status: { in: ['PENDING', 'SENDING'] },
-      kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+      kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'event_rsvp', 'weekly_digest'] },
       OR: [
         { userId: 'u2' },
         { to: { equals: 'Mixed@Example.test', mode: 'insensitive' } },
@@ -736,5 +740,25 @@ describe('email worker', () => {
       expect(error).toHaveBeenCalledWith('[mail] worker tick failed:', 'db offline')
     );
     stop();
+  });
+});
+
+describe('weekly emails in the queue', () => {
+  it('sends them only when no other mail waits', async () => {
+    const digest = outboxRow({ id: 'digest', kind: 'weekly_digest' });
+    serviceDb.emailOutbox.findMany.mockImplementation(async ({ where }: any) =>
+      where.kind.equals === 'weekly_digest' ? [digest] : [outboxRow({ id: 'reset' })]
+    );
+    await processEmailOutbox();
+    const claimed = () =>
+      serviceDb.emailOutbox.updateMany.mock.calls.map((call: any) => call[0].where.id);
+    expect(claimed()).toContain('reset');
+    expect(claimed()).not.toContain('digest');
+
+    serviceDb.emailOutbox.findMany.mockImplementation(async ({ where }: any) =>
+      where.kind.equals === 'weekly_digest' ? [digest] : []
+    );
+    await processEmailOutbox();
+    expect(claimed()).toContain('digest');
   });
 });

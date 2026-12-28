@@ -1,6 +1,7 @@
 import { prisma } from '../db/prisma';
 import { invalidatePublicCache } from '../middlewares/publicCache';
 import { clearPendingEventReminders } from './emailOutbox';
+import { emitEventChatChanged, postEventSystemMessage } from './eventSystemMessages';
 import { notifyEventAttendees } from './notifications';
 
 const HOST_SELECT = {
@@ -49,12 +50,19 @@ export async function cancelEventAndNotify(eventId: string, reason?: string | nu
       data: { cancelledAt: new Date(), cancelledReason: reason?.trim() || null },
       include: { host: HOST_SELECT },
     });
+    await postEventSystemMessage(tx, {
+      eventId,
+      senderId: event.hostId,
+      type: 'EVENT_CANCELLED',
+    });
     return { event, alreadyCancelled: false, notificationWarning: false };
   });
 
   if (!claimed) return null;
   if ('hidden' in claimed) return claimed;
   if (claimed.alreadyCancelled) return claimed;
+
+  emitEventChatChanged(eventId);
 
   // A cancelled event must leave the anonymous feed immediately, not after the
   // public cache's TTL.

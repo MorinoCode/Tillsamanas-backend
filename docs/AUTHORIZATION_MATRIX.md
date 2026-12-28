@@ -14,8 +14,9 @@ described in [`ACCOUNT_SECURITY.md`](ACCOUNT_SECURITY.md).
 
 | Primitive | What it proves |
 | --- | --- |
-| `requireAuth` | Bearer JWT plus a live `Session` row; deleted users and revoked/expired sessions are rejected. Suspended users fail here. |
-| `optionalAuth` | Public route; a valid session adds per-user fields. A present-but-invalid token gets 401 instead of silently degrading to guest. |
+| `requireAuth` | Bearer JWT plus a live `Session` row; deleted users and revoked/expired sessions are rejected. Suspended users fail here, and a member without a name, an age of 16-99, a city and interests gets 403 `ONBOARDING_REQUIRED`. |
+| `requireAccount` | The same session check without the onboarding rule, for the member's own account routes and the profile photo upload. |
+| `optionalAuth` | Public route; a valid session adds per-user fields. A present-but-invalid token gets 401 instead of silently degrading to guest. Suspended and not-yet-onboarded members are served as guests. |
 | `moderatorNetworkGuard` | The request peer is inside `MODERATION_IP_ALLOWLIST` (loopback only in non-production). `X-Forwarded-For` is read only from a configured trusted proxy. |
 | `requireModerator` | Network guard plus a moderator JWT (Bearer, or the console's HttpOnly cookie) whose `ModeratorSession` is live and belongs to an active moderator. Cookie mutations also require a matching Origin/Host and `X-Requested-With: fetch`. Member tokens cannot satisfy it. |
 | `requireRecentReauth` | The moderator session re-entered the current password inside `MODERATOR_REAUTH_MINUTES`. |
@@ -28,7 +29,7 @@ described in [`ACCOUNT_SECURITY.md`](ACCOUNT_SECURITY.md).
 | Mark | Meaning |
 | --- | --- |
 | `safety` | Exercised by `scripts/e2e/safety-access.ts` (existing or added in this pass). |
-| `e2e` | Exercised by another acceptance script (`two-account-flow.ts`, `account-security.ts`, `email-launch-gate.ts`); not duplicated in the safety suite. |
+| `e2e` | Exercised by another acceptance script (`two-account-flow.ts`, `account-security.ts`, `email-launch-gate.ts`, `event-management.ts`); not duplicated in the safety suite. |
 | `gap` | No dedicated check for this operation in the safety suite. Most are self-only routes with no id parameter or read-only operator routes; see the gap list. |
 | `n/a` | Public constant metadata with no private resource behind it. |
 
@@ -56,10 +57,10 @@ described in [`ACCOUNT_SECURITY.md`](ACCOUNT_SECURITY.md).
 | POST | `/auth/confirm-email-change` | Public capability | `authLimiter`; one-time token bound to both inboxes | e2e |
 | POST | `/auth/refresh` | Public refresh-token capability | Rotating refresh token plus live session state | safety |
 | POST | `/auth/logout` | Public refresh-token capability | Idempotent revoke by refresh token; leaks nothing about existence | e2e |
-| POST | `/auth/resend-verification` | Member | `requireAuth`; per-user throttle and fresh token | safety |
-| POST | `/auth/accept-guidelines` | Member | `requireAuth`; writes only `req.user.id` | e2e |
-| POST | `/auth/change-password` | Member | `requireAuth`; `securityLimiter`; current password required | e2e |
-| POST | `/auth/logout-all` | Member | `requireAuth`; revokes every live session, including the caller, and closes its sockets | e2e |
+| POST | `/auth/resend-verification` | Member | `requireAccount`; per-user throttle and fresh token | safety |
+| POST | `/auth/accept-guidelines` | Member | `requireAccount`; writes only `req.user.id` | e2e |
+| POST | `/auth/change-password` | Member | `requireAccount`; `securityLimiter`; current password required | e2e |
+| POST | `/auth/logout-all` | Member | `requireAccount`; revokes every live session, including the caller, and closes its sockets | e2e |
 
 ### Chat
 
@@ -93,8 +94,17 @@ described in [`ACCOUNT_SECURITY.md`](ACCOUNT_SECURITY.md).
 | GET | `/events/bookmarks` | Member, self scope | `requireAuth`; filters by `userId` and excludes hidden/blocked hosts | gap |
 | POST | `/events/{id}/bookmark` | Member | `requireAuth`; checks event visibility and host block before bookmarking | gap |
 | DELETE | `/events/{id}/bookmark` | Member, self scope | `requireAuth`; deletes caller's own bookmark row | gap |
-| GET | `/events/{id}/chat` | Member, host or approved attendee | `requireAuth`; `authorizeEventChatMember` enforces host/approved status and block checks | gap |
-| POST | `/events/{id}/chat` | Member, host or approved attendee | `requireAuth`; `messageLimiter`; enforces host/approved status, archive lock (409) and block filtering | gap |
+| GET | `/events/{id}/chat` | Member, host or approved attendee | `requireAuth`; `authorizeEventChannel` enforces host/approved status and block checks | e2e |
+| POST | `/events/{id}/chat` | Member, host or approved attendee | `requireAuth`; `messageLimiter`; enforces host/approved status, archive lock (409) and block filtering | e2e |
+| GET | `/events/mine` | Member, self scope | `requireAuth`; every tab filters by `req.user.id`; private copy only for host or approved guest | e2e |
+| GET | `/events/{id}/comments` | Member who can see the event | `requireAuth`; `authorizeEventChannel` answers 404 for hidden events and host blocks | e2e |
+| POST | `/events/{id}/comments` | Member who can see the event | `requireAuth`; `messageLimiter`; same check, archive lock (409), private address refused from host and guests | e2e |
+| PATCH | `/events/{id}/messages/{messageId}` | Member, author only | `requireAuth`; author check returns 403 `MESSAGE_NOT_YOURS`; 15-minute window repeated in the update | e2e |
+| DELETE | `/events/{id}/messages/{messageId}` | Member, author or event host | `requireAuth`; anyone else gets the same 404 as a missing id | e2e |
+| PUT | `/events/{id}/mute` | Member, self scope | `requireAuth`; writes the caller's own `EventMute` row for a visible event | e2e |
+| DELETE | `/events/{id}/mute` | Member, self scope | `requireAuth`; deletes the caller's own `EventMute` row | e2e |
+| DELETE | `/events/{id}/permanent` | Member, host only | `requireAuth`; host predicate returns 403; refused after any join, request or report | e2e |
+| POST | `/events/{id}/attendees/{userId}/remove` | Member, host only | `requireAuth`; host predicate returns 403; approved guests only, inside the event lock | e2e |
 | POST | `/events/{id}/waitlist` | Member | `requireAuth`; enforces full capped OPEN event, non-blocked and non-pending rules | gap |
 | DELETE | `/events/{id}/waitlist` | Member, self scope | `requireAuth`; deletes caller's own `WAITLISTED` row | gap |
 | GET | `/events/calendar.ics` | Public | Upcoming public non-demo, non-invite-only events with private copy redacted | n/a |
@@ -102,6 +112,18 @@ described in [`ACCOUNT_SECURITY.md`](ACCOUNT_SECURITY.md).
 | GET | `/events/my-calendar.ics` | Public capability | Verifies HMAC token, rejects deleted/suspended users and excludes blocked hosts | gap |
 | GET | `/events/{id}/calendar.ics` | Public / optional member | `optionalAuth`; private venue only for host or approved attendee | safety |
 | POST | `/events/{id}/rsvp` | Member | `requireAuth`; visibility, join policy, capacity and suspension checks | safety |
+
+### Home cards
+
+| Method | Route | Audience | Enforcement point | Coverage |
+| --- | --- | --- | --- | --- |
+| GET | `/home-cards` | Public | Active home page cards only; public content written by moderators | gap |
+
+### Home members
+
+| Method | Route | Audience | Enforcement point | Coverage |
+| --- | --- | --- | --- | --- |
+| GET | `/home-members` | Public | Active home page member cards only; editorial content written by moderators, never `User` rows | gap |
 
 ### Invites
 
@@ -144,6 +166,16 @@ also applies `requireRecentReauth`.
 | POST | `/moderation/reports/{id}/read` | Moderator session | `requireModerator`; marks unread reports read (`REPORT_READ`) | safety |
 | POST | `/moderation/reports/{id}/resolve` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; sets `readAt` when unset and writes `REPORT_RESOLVED` | safety |
 | POST | `/moderation/reports/{id}/dismiss` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; sets `readAt` when unset and writes `REPORT_DISMISSED` | safety |
+| GET | `/moderation/home-cards` | Moderator session | `requireModerator`; every home page card, inactive ones included | gap |
+| POST | `/moderation/home-cards` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_CARD_CREATED` | gap |
+| POST | `/moderation/home-cards/image` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; raw image bytes, 5 MB cap, re-encoded to WebP | gap |
+| POST | `/moderation/home-cards/order` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; must name every card once; writes `HOME_CARD_UPDATED` | gap |
+| POST | `/moderation/home-cards/{id}` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_CARD_UPDATED` | gap |
+| POST | `/moderation/home-cards/{id}/delete` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_CARD_DELETED` | gap |
+| GET | `/moderation/home-members` | Moderator session | `requireModerator`; every home page member card, inactive ones included | gap |
+| POST | `/moderation/home-members` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_MEMBER_CREATED` | gap |
+| POST | `/moderation/home-members/{id}` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_MEMBER_UPDATED` | gap |
+| POST | `/moderation/home-members/{id}/delete` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; writes `HOME_MEMBER_DELETED` | gap |
 | GET | `/moderation/host-reviews` | Moderator session | `requireModerator` | safety |
 | POST | `/moderation/host-reviews/{id}/{decision}` | Moderator session + step-up | `requireModerator` + `requireRecentReauth`; decision constrained to approve/reject | safety |
 | POST | `/moderation/messages/{id}/hide` | Moderator session + step-up | `requireModerator` + `requireRecentReauth` | safety |
@@ -182,16 +214,17 @@ also applies `requireRecentReauth`.
 
 | Method | Route | Audience | Enforcement point | Coverage |
 | --- | --- | --- | --- | --- |
+| GET | `/users/preview` | Public | At most 12 cards with first name, photo, city and three interests; excludes private, minor or age-less, suspended, demo, test and deleted accounts. A guest has no identity, so blocks cannot apply. Asserted in `tests/controllers/users.test.ts` | gap |
 | GET | `/users/random` | Member | `requireAuth`; excludes self, deleted users and either direction of a block | safety |
-| GET | `/users/me` | Member, self | `requireAuth`; `req.user.id` only | safety |
-| PUT | `/users/me` | Member, self | `requireAuth`; `req.user.id` only; validation | e2e |
-| GET | `/users/me/export` | Member, self | `requireAuth`; every query filters by `req.user.id` | safety |
-| GET | `/users/me/sessions` | Member, self | `requireAuth`; `listSessions(req.user.id, current session)` | safety |
-| DELETE | `/users/me/sessions/{id}` | Member, owner | `requireAuth`; `revokeUserSession` includes `userId`; foreign id returns 404 | safety |
-| POST | `/users/me/sessions/revoke-others` | Member, self | `requireAuth`; keeps the caller's current session | e2e |
-| POST | `/users/me/email-change` | Member, self | `requireAuth`; current password required; same response for taken/free address | e2e |
+| GET | `/users/me` | Member, self | `requireAccount`; `req.user.id` only | safety |
+| PUT | `/users/me` | Member, self | `requireAccount`; `req.user.id` only; validation | e2e |
+| GET | `/users/me/export` | Member, self | `requireAccount`; every query filters by `req.user.id` | safety |
+| GET | `/users/me/sessions` | Member, self | `requireAccount`; `listSessions(req.user.id, current session)` | safety |
+| DELETE | `/users/me/sessions/{id}` | Member, owner | `requireAccount`; `revokeUserSession` includes `userId`; foreign id returns 404 | safety |
+| POST | `/users/me/sessions/revoke-others` | Member, self | `requireAccount`; keeps the caller's current session | e2e |
+| POST | `/users/me/email-change` | Member, self | `requireAccount`; current password required; same response for taken/free address | e2e |
 | POST | `/users/me/host-review` | Member, self | `requireAuth`; request is created for `req.user.id` | safety |
-| DELETE | `/users/me` | Member, self | `requireAuth`; current password required; soft-deletes only the caller | safety |
+| DELETE | `/users/me` | Member, self | `requireAccount`; current password required; soft-deletes only the caller | safety |
 | GET | `/users/nearby` | Member | `requireAuth`; excludes self and either direction of a block | safety |
 | GET | `/users/me/blocks` | Member, self | `requireAuth`; query filters `blockerId` to the caller | safety |
 | GET | `/users/me/following` | Member, self | `requireAuth`; filters by `followerId` and excludes deleted/blocked hosts | gap |
@@ -205,7 +238,7 @@ also applies `requireRecentReauth`.
 
 | Method | Route | Audience | Enforcement point | Coverage |
 | --- | --- | --- | --- | --- |
-| POST | `/uploads/image` | Member | `requireAuth`; `eventLimiter`; verifies image magic bytes, 5 MB cap, strips EXIF to WebP | gap |
+| POST | `/uploads/image` | Member | `requireAccount`; `eventLimiter`; verifies image magic bytes, 5 MB cap, strips EXIF to WebP | gap |
 
 ### Webhooks
 
@@ -229,6 +262,11 @@ The remaining gaps are missing negative coverage, ordered by value:
    `POST /auth/change-password` and `POST /auth/logout-all` have no target id,
    so cross-user IDOR is structurally impossible; their ownership/lifecycle
    coverage lives in `account-security.ts` and `two-account-flow.ts`.
+3. **Home page cards (low).** The `/moderation/home-cards` and
+   `/moderation/home-members` routes and the public `GET /home-cards` and
+   `GET /home-members` are asserted through the HTTP app in
+   `tests/controllers/homeCards.test.ts` and `homeMembers.test.ts` (no session, missing step-up, inactive
+   cards hidden), but not in the live safety suite.
 
 Deliberate scope notes:
 

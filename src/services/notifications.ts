@@ -5,6 +5,7 @@ import { enqueueEmail } from './emailOutbox';
 import { eventCancelledEmail, eventUpdatedEmail, type EventChange } from './emailTemplates';
 import { isLanguage } from './lang';
 import { formatLocation } from '../utils/location';
+import { formatWhen } from '../utils/stockholm';
 import { emitNotificationFrame } from './notificationFrames';
 import { eventEmailVenue } from './eventVisibility';
 
@@ -24,14 +25,6 @@ interface EventNoticeInput {
 // Repeated edits inside this window share one notice per attendee, so a host
 // cannot flood the attendee list (or the mail outbox) by editing in a loop.
 const UPDATE_NOTIFICATION_COOLDOWN_MS = 15 * 60 * 1000;
-
-function formatWhen(instant: Date, locale: string): string {
-  return new Intl.DateTimeFormat(locale, {
-    dateStyle: 'full',
-    timeStyle: 'short',
-    timeZone: 'Europe/Stockholm',
-  }).format(instant);
-}
 
 /**
  * One persistent notice per attendee, plus a live socket event. Email is
@@ -126,6 +119,8 @@ export async function notifyEventAttendees(
     }
   });
 
+  const queuedDedupeKeys: string[] = [];
+
   for (const { user, notice } of deliveries) {
     // Emit after commit: an immediate client refetch must see the durable row.
     emitNotificationFrame(io, user.id, 'event_notification', notice);
@@ -160,20 +155,34 @@ export async function notifyEventAttendees(
         locale: lang,
         dedupeKey,
       });
-      // Close the gap where hide scrubbed before this queue call. If it won
-      // while the row was being queued, remove the not-yet-sent copy too.
+      queuedDedupeKeys.push(dedupeKey);
+    } catch (mailError) {
+      // The in-app notification is already durable; a mail-queue outage must
+      // not suppress notices for the remaining attendees.
+      console.error('[notifications] could not queue event email:', (mailError as Error).message);
+    }
+  }
+
+  // Close the gap where hide scrubbed before these queue calls with ONE check
+  // + ONE bulk delete instead of querying the event inside every loop iteration.
+  if (queuedDedupeKeys.length > 0) {
+    try {
       const hiddenAfter = await prisma.event.count({
         where: { id: event.id, hiddenAt: { not: null } },
       });
       if (hiddenAfter > 0) {
         await prisma.emailOutbox.deleteMany({
-          where: { dedupeKey, status: { in: ['PENDING', 'SENDING', 'FAILED'] } },
+          where: {
+            dedupeKey:
+              queuedDedupeKeys.length === 1
+                ? queuedDedupeKeys[0]
+                : { in: queuedDedupeKeys },
+            status: { in: ['PENDING', 'SENDING', 'FAILED'] },
+          },
         });
       }
     } catch (mailError) {
-      // The in-app notification is already durable; a mail-queue outage must
-      // not suppress notices for the remaining attendees.
-      console.error('[notifications] could not queue event email:', (mailError as Error).message);
+      console.error('[notifications] could not verify hidden event state:', (mailError as Error).message);
     }
   }
 }

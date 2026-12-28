@@ -122,7 +122,11 @@ describe('event group chat', () => {
     mockChatCreate.mockResolvedValue({
       id: 'msg-1',
       eventId: 'ev-1',
+      channel: 'CHAT',
       senderId: 'guest-1',
+      editedAt: null,
+      deletedAt: null,
+      replyTo: null,
       text: 'We are by the metro exit!',
       clientMessageId: 'cid-1',
       hiddenAt: null,

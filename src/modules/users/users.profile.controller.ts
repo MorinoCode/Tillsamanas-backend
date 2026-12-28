@@ -7,7 +7,7 @@ import { isOfficialHostEmail } from '../../utils/officialHost';
 import { getMissingProfileFields } from '../../services/profileCompleteness';
 import { findCity } from '../../data/cities';
 import { lockLiveUser } from '../../services/userLocks';
-import { clearPendingMemberMail } from '../../services/emailOutbox';
+import { clearPendingDigest, clearPendingMemberMail } from '../../services/emailOutbox';
 import { parseJsonArray, splitCsv, updateProfileSchema } from './users.shared';
 import { deleteMe } from './users.erasure';
 
@@ -98,6 +98,7 @@ export const profileMethods = {
         updateData.emailNotifications = parsed.emailNotifications;
       }
       if (parsed.eventReminders !== undefined) updateData.eventReminders = parsed.eventReminders;
+      if (parsed.weeklyDigest !== undefined) updateData.weeklyDigest = parsed.weeklyDigest;
       if (parsed.locale !== undefined) updateData.locale = parsed.locale;
       if (parsed.interests !== undefined) {
         updateData.interests = Array.isArray(parsed.interests)
@@ -167,6 +168,8 @@ export const profileMethods = {
         );
       }
 
+      if (parsed.weeklyDigest === false) await clearPendingDigest(updated.id);
+
       const hasPassword = typeof updated.password === 'string' && updated.password.length > 0;
       const { password: _password, _count, ...profile } = updated;
       const updatedInterests = splitCsv(updated.interests);
@@ -220,6 +223,7 @@ export const profileMethods = {
         reports,
         rawNotifications,
         sessions,
+        eventMessages,
       ] = await Promise.all([
         prisma.event.findMany({
           where: { hostId: userId, hiddenAt: null },
@@ -301,6 +305,11 @@ export const profileMethods = {
             revokedAt: true,
           },
         }),
+        prisma.eventChatMessage.findMany({
+          where: { senderId: userId, systemType: null, deletedAt: null },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, eventId: true, channel: true, text: true, createdAt: true, editedAt: true },
+        }),
       ]);
       const notifications = rawNotifications.map((notification) => ({
         ...notification,
@@ -317,6 +326,7 @@ export const profileMethods = {
         invitesSent,
         invitesReceived,
         conversations,
+        eventMessages,
         reports,
         notifications,
         sessions,

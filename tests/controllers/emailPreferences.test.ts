@@ -34,7 +34,7 @@ describe('email preferences', () => {
       .post('/api/v1/email/preferences')
       .send({ token: preferencesToken(), emailNotifications: false, eventReminders: true });
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: true });
+    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: true, weeklyDigest: false });
     expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalled();
   });
 
@@ -49,7 +49,7 @@ describe('email preferences', () => {
     expect(res.type).toBe('text/html');
     expect(prismaMock.user.update).toHaveBeenCalledWith({
       where: { id: 'u1' },
-      data: { emailNotifications: true, eventReminders: false },
+      data: { emailNotifications: true, eventReminders: false, weeklyDigest: false },
     });
   });
 
@@ -60,8 +60,27 @@ describe('email preferences', () => {
       .post('/api/v1/email/preferences')
       .send({ token: preferencesToken(), emailNotifications: true, eventReminders: true });
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ emailNotifications: true, eventReminders: true });
+    expect(res.body.data).toEqual({ emailNotifications: true, eventReminders: true, weeklyDigest: false });
     expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('turns only the weekly email off and drops the queued one', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(user({ weeklyDigest: true }));
+    prismaMock.user.update.mockResolvedValue({});
+    const kept = await request(app)
+      .post('/api/v1/email/preferences')
+      .send({ token: preferencesToken(), emailNotifications: true, eventReminders: true });
+    expect(kept.body.data.weeklyDigest).toBe(true);
+    expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
+
+    const off = await request(app)
+      .post('/api/v1/email/preferences')
+      .type('form')
+      .send({ token: preferencesToken(), emailNotifications: 'on', eventReminders: 'on' });
+    expect(off.status).toBe(200);
+    expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'u1', kind: 'weekly_digest', status: { in: ['PENDING', 'SENDING'] } },
+    });
   });
 
   it('shows unsubscribe without changing state and detects already-unsubscribed', async () => {
@@ -92,7 +111,7 @@ describe('email preferences', () => {
       .set('Accept', 'application/json')
       .send({ token: unsubscribeToken() });
     expect(json.status).toBe(200);
-    expect(json.body.data).toEqual({ emailNotifications: false, eventReminders: false });
+    expect(json.body.data).toEqual({ emailNotifications: false, eventReminders: false, weeklyDigest: false });
 
     const html = await request(app)
       .post('/api/v1/email/unsubscribe')
@@ -111,7 +130,7 @@ describe('email preferences', () => {
       .set('Accept', 'application/json')
       .send({ token: unsubscribeToken('u1', null) });
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: false });
+    expect(res.body.data).toEqual({ emailNotifications: false, eventReminders: false, weeklyDigest: false });
     expect(prismaMock.emailOutbox.deleteMany).not.toHaveBeenCalled();
   });
 

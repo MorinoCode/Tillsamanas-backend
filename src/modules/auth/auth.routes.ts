@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { AuthController } from './auth.controller';
 import { authLimiter, emailLimiter, messageLimiter, securityLimiter } from '../../middlewares/rateLimit';
-import { requireAuth } from '../../middlewares/auth';
+import { requireAccount } from '../../middlewares/auth';
 import { memberAuthOriginGuard } from '../../middlewares/moderatorAuth';
 
 const router = Router();
@@ -20,13 +20,13 @@ router.post('/apple', memberAuthOriginGuard, authLimiter, AuthController.appleLo
 router.post('/forgot-password', emailLimiter, AuthController.forgotPassword);
 router.post('/reset-password', authLimiter, AuthController.resetPassword);
 router.post('/verify-email', authLimiter, AuthController.verifyEmail);
-router.post('/resend-verification', emailLimiter, requireAuth as any, AuthController.resendVerification as any);
-router.post('/accept-guidelines', requireAuth as any, messageLimiter, AuthController.acceptGuidelines as any);
+router.post('/resend-verification', emailLimiter, requireAccount as any, AuthController.resendVerification as any);
+router.post('/accept-guidelines', requireAccount as any, messageLimiter, AuthController.acceptGuidelines as any);
 // Authenticated account security. Per-user, not per-IP: a shared NAT must not
 // turn one member's password changes into a lockout for everyone else.
 router.post(
   '/change-password',
-  requireAuth as any,
+  requireAccount as any,
   securityLimiter,
   AuthController.changePassword as any
 );
@@ -38,6 +38,6 @@ router.post('/refresh', AuthController.refresh);
 // user whose 15-minute access token already expired can still revoke the
 // session. It is idempotent and leaks nothing about whether the token existed.
 router.post('/logout', AuthController.logout as any);
-router.post('/logout-all', requireAuth as any, securityLimiter, AuthController.logoutAll as any);
+router.post('/logout-all', requireAccount as any, securityLimiter, AuthController.logoutAll as any);
 
 export const authRoutes = router;

@@ -46,7 +46,8 @@ export async function registerTestAccount(input: {
     method: 'POST',
     body: {
       email: input.email, password: input.password, name: input.name,
-      city: input.city ?? 'Stockholm', age: input.age ?? 30, acceptGuidelines: true,
+      city: input.city ?? 'Stockholm', age: input.age ?? 30,
+      interests: ['Coffee / Fika'], acceptGuidelines: true,
       ...(input.lang ? { lang: input.lang } : {}),
     },
   });

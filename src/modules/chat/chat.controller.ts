@@ -96,28 +96,29 @@ export const ChatController = {
       });
 
       const conversationIds = conversations.map((conv) => conv.id);
-      const unreadRows = conversationIds.length
-        ? await prisma.message.groupBy({
-            by: ['conversationId'],
-            where: {
-              conversationId: { in: conversationIds },
-              isRead: false,
-              hiddenAt: null,
-              senderId: { not: currentUserId }
-            },
-            _count: { _all: true }
-          })
-        : [];
+      const [unreadRows, blocks] = conversationIds.length
+        ? await Promise.all([
+            prisma.message.groupBy({
+              by: ['conversationId'],
+              where: {
+                conversationId: { in: conversationIds },
+                isRead: false,
+                hiddenAt: null,
+                senderId: { not: currentUserId }
+              },
+              _count: { _all: true }
+            }),
+            prisma.block.findMany({
+              where: {
+                OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }]
+              },
+              select: { blockerId: true, blockedId: true }
+            })
+          ])
+        : [[], []];
       const unreadByConversation = new Map(
         unreadRows.map((row) => [row.conversationId, row._count._all])
       );
-
-      const blocks = await prisma.block.findMany({
-        where: {
-          OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }]
-        },
-        select: { blockerId: true, blockedId: true }
-      });
       const blockByOther = new Map<string, { blockedByMe: boolean; blockedMe: boolean }>();
       for (const block of blocks) {
         const otherId = block.blockerId === currentUserId ? block.blockedId : block.blockerId;
@@ -211,43 +212,43 @@ export const ChatController = {
         return res.status(403).json({ success: false, message: 'Unauthorized access to conversation' });
       }
 
-      const messages = await prisma.message.findMany({
-        where: {
-          conversationId: id,
-          hiddenAt: null,
-          ...(before ? { createdAt: { lt: before } } : {})
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: limit + 1,
-        select: MESSAGE_SELECT
-      });
-
-      const hasMore = messages.length > limit;
-      const page = (hasMore ? messages.slice(0, limit) : messages).reverse();
-
-      await prisma.message.updateMany({
-        where: {
-          conversationId: id,
-          senderId: { not: currentUserId },
-          hiddenAt: null,
-          isRead: false
-        },
-        data: { isRead: true }
-      });
-
       const participant =
         conversation.user1Id === currentUserId ? conversation.user2 : conversation.user1;
       const { deletedAt, ...publicParticipant } = participant;
 
-      const blocks = await prisma.block.findMany({
-        where: {
-          OR: [
-            { blockerId: currentUserId, blockedId: participant.id },
-            { blockerId: participant.id, blockedId: currentUserId }
-          ]
-        },
-        select: { blockerId: true }
-      });
+      const [messages, , blocks] = await Promise.all([
+        prisma.message.findMany({
+          where: {
+            conversationId: id,
+            hiddenAt: null,
+            ...(before ? { createdAt: { lt: before } } : {})
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: limit + 1,
+          select: MESSAGE_SELECT
+        }),
+        prisma.message.updateMany({
+          where: {
+            conversationId: id,
+            senderId: { not: currentUserId },
+            hiddenAt: null,
+            isRead: false
+          },
+          data: { isRead: true }
+        }),
+        prisma.block.findMany({
+          where: {
+            OR: [
+              { blockerId: currentUserId, blockedId: participant.id },
+              { blockerId: participant.id, blockedId: currentUserId }
+            ]
+          },
+          select: { blockerId: true }
+        })
+      ]);
+
+      const hasMore = messages.length > limit;
+      const page = (hasMore ? messages.slice(0, limit) : messages).reverse();
       const blockedByMe = blocks.some((b) => b.blockerId === currentUserId);
       const blockedMe = blocks.some((b) => b.blockerId === participant.id);
 

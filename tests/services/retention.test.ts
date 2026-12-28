@@ -15,6 +15,8 @@ function resetDb(): void {
     delegate.count.mockResolvedValue(0);
     delegate.deleteMany.mockResolvedValue({ count: 0 });
   }
+  serviceDb.eventChatMessage.count.mockResolvedValue(0);
+  serviceDb.eventChatMessage.updateMany.mockResolvedValue({ count: 0 });
 }
 
 async function loadRetention() {
@@ -57,6 +59,7 @@ describe('retention', () => {
     serviceDb.authToken.count.mockResolvedValue(3);
     serviceDb.notification.count.mockResolvedValueOnce(4).mockResolvedValueOnce(5);
     serviceDb.emailOutbox.count.mockResolvedValueOnce(6).mockResolvedValueOnce(7);
+    serviceDb.eventChatMessage.count.mockResolvedValue(8);
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { runRetention } = await loadRetention();
     const now = Date.parse('2026-12-06T12:00:00Z');
@@ -79,12 +82,13 @@ describe('retention', () => {
         unreadNotifications: 5,
         sentEmail: 6,
         failedEmail: 7,
+        deletedEventMessages: 8,
       },
-      total: 27,
+      total: 35,
     });
     expect(report.finishedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(info).toHaveBeenCalledWith(
-      '[retention] dry-run total=27 sessions=2 authTokens=3 readNotifications=4 unreadNotifications=5 sentEmail=6 failedEmail=7'
+      '[retention] dry-run total=35 sessions=2 authTokens=3 readNotifications=4 unreadNotifications=5 sentEmail=6 failedEmail=7 deletedEventMessages=8'
     );
     expect(serviceDb.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       timeout: 120_000,
@@ -105,15 +109,21 @@ describe('retention', () => {
     serviceDb.emailOutbox.deleteMany
       .mockResolvedValueOnce({ count: 5 })
       .mockResolvedValueOnce({ count: 6 });
+    serviceDb.eventChatMessage.updateMany.mockResolvedValue({ count: 7 });
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { runRetention } = await loadRetention();
 
     const report = await runRetention({ force: true, dryRun: false });
 
-    expect(report).toMatchObject({ skipped: null, total: 21, dryRun: false });
+    expect(report).toMatchObject({ skipped: null, total: 28, dryRun: false });
     expect(info).toHaveBeenCalledWith(
-      '[retention] pruned total=21 sessions=1 authTokens=2 readNotifications=3 unreadNotifications=4 sentEmail=5 failedEmail=6'
+      '[retention] pruned total=28 sessions=1 authTokens=2 readNotifications=3 unreadNotifications=4 sentEmail=5 failedEmail=6 deletedEventMessages=7'
     );
+    const [blanked] = serviceDb.eventChatMessage.updateMany.mock.calls[0];
+    expect(blanked).toMatchObject({
+      where: { deletedAt: { lt: expect.any(Date) }, text: { not: '' } },
+      data: { text: '' },
+    });
     const sentWhere = serviceDb.emailOutbox.deleteMany.mock.calls[0][0].where;
     expect(sentWhere).toMatchObject({ status: 'SENT' });
     expect(sentWhere.OR[1]).toMatchObject({ sentAt: null });

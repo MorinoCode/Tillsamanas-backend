@@ -36,24 +36,39 @@
     "events": [
       "DELETE /:id",
       "DELETE /:id/bookmark",
+      "DELETE /:id/messages/:messageId",
+      "DELETE /:id/mute",
+      "DELETE /:id/permanent",
       "DELETE /:id/waitlist",
       "GET /",
       "GET /:id",
       "GET /:id/calendar.ics",
       "GET /:id/chat",
+      "GET /:id/comments",
       "GET /bookmarks",
       "GET /calendar.ics",
+      "GET /mine",
       "GET /my-calendar.ics",
       "GET /my-calendar/link",
       "PATCH /:id",
+      "PATCH /:id/messages/:messageId",
       "POST /",
       "POST /:id/attendees/:userId/approve",
       "POST /:id/attendees/:userId/checkin",
       "POST /:id/attendees/:userId/decline",
+      "POST /:id/attendees/:userId/remove",
       "POST /:id/bookmark",
       "POST /:id/chat",
+      "POST /:id/comments",
       "POST /:id/rsvp",
-      "POST /:id/waitlist"
+      "POST /:id/waitlist",
+      "PUT /:id/mute"
+    ],
+    "homeCards": [
+      "GET /"
+    ],
+    "homeMembers": [
+      "GET /"
     ],
     "invites": [
       "GET /",
@@ -75,6 +90,8 @@
       "GET /console",
       "GET /console.css",
       "GET /console.js",
+      "GET /home-cards",
+      "GET /home-members",
       "GET /host-reviews",
       "GET /me",
       "GET /reports",
@@ -90,6 +107,14 @@
       "POST /auth/sessions/revoke-others",
       "POST /events/:id/hide",
       "POST /events/:id/restore",
+      "POST /home-cards",
+      "POST /home-cards/:id",
+      "POST /home-cards/:id/delete",
+      "POST /home-cards/image",
+      "POST /home-cards/order",
+      "POST /home-members",
+      "POST /home-members/:id",
+      "POST /home-members/:id/delete",
       "POST /host-reviews/:id/:decision(approve|reject)",
       "POST /messages/:id/hide",
       "POST /messages/:id/restore",
@@ -125,6 +150,7 @@
       "GET /me/following",
       "GET /me/sessions",
       "GET /nearby",
+      "GET /preview",
       "GET /random",
       "POST /:id/block",
       "POST /:id/follow",
@@ -154,6 +180,7 @@
     "emailTokens.ts",
     "errorTracking.ts",
     "eventLifecycle.ts",
+    "eventSystemMessages.ts",
     "eventVisibility.ts",
     "guidelines.ts",
     "httpAlertPolicy.ts",
@@ -184,8 +211,10 @@
     "refreshCookie.ts",
     "reportSla.ts",
     "retention.ts",
+    "rsvpNotices.ts",
     "securityAudit.ts",
     "sessions.ts",
-    "userLocks.ts"
+    "userLocks.ts",
+    "weeklyDigest.ts"
   ]
 }

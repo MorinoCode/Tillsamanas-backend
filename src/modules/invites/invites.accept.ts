@@ -1,9 +1,11 @@
 import { Response, NextFunction } from 'express';
 import { prisma } from '../../db/prisma';
 import { recordAttendance } from '../../services/attendanceHistory';
+import { emitEventChatChanged } from '../../services/eventSystemMessages';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { getSocketIO } from '../chat/chat.gateway';
 import { httpError } from '../../utils/httpError';
+import { deliverRsvpNotice } from '../../services/rsvpNotices';
 import { enqueueEmail } from '../../services/emailOutbox';
 import { inviteAcceptedEmail } from '../../services/emailTemplates';
 import { isLanguage } from '../../services/lang';
@@ -475,6 +477,7 @@ export async function acceptInvite(req: AuthenticatedRequest, res: Response, nex
           })) > 0
         : true;
       if (stillVisible) {
+        if (invite.event) emitEventChatChanged(invite.event.id);
         emitNotificationFrame(getSocketIO(), invite.senderId, 'notification', notice);
         if (hostRsvpRequest) {
           emitNotificationFrame(
@@ -487,6 +490,7 @@ export async function acceptInvite(req: AuthenticatedRequest, res: Response, nex
             eventId: hostRsvpRequest.eventId,
             kind: 'EVENT_RSVP_REQUESTED',
           });
+          await deliverRsvpNotice(hostRsvpRequest.hostId, hostRsvpRequest.notice);
         }
         const sender = await prisma.user.findUnique({
           where: { id: invite.senderId },

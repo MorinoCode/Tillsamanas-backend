@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ModerationController } from './moderation.controller';
 import { authLimiter } from '../../middlewares/rateLimit';
+import { rawImageBody } from '../uploads/uploads.routes';
 import {
   moderatorLoginOriginGuard,
   moderatorNetworkGuard,
@@ -53,5 +54,17 @@ router.get('/appeals', ModerationController.listAppeals as any);
 router.get('/appeals/:id', ModerationController.getAppeal as any);
 router.post('/appeals/:id/:decision(accept|reject)', requireRecentReauth as any, ModerationController.decideAppeal as any);
 router.get('/auth-events', ModerationController.authEvents as any);
+router.get('/home-cards', ModerationController.listHomeCards as any);
+router.post('/home-cards', requireRecentReauth as any, ModerationController.createHomeCard as any);
+// Static segments first, so they are never read as a card id.
+router.post('/home-cards/image', requireRecentReauth as any, rawImageBody, ModerationController.uploadHomeCardImage as any);
+router.post('/home-cards/order', requireRecentReauth as any, ModerationController.reorderHomeCards as any);
+router.post('/home-cards/:id', requireRecentReauth as any, ModerationController.updateHomeCard as any);
+router.post('/home-cards/:id/delete', requireRecentReauth as any, ModerationController.deleteHomeCard as any);
+// Photos of member cards go through /home-cards/image as well.
+router.get('/home-members', ModerationController.listHomeMembers as any);
+router.post('/home-members', requireRecentReauth as any, ModerationController.createHomeMember as any);
+router.post('/home-members/:id', requireRecentReauth as any, ModerationController.updateHomeMember as any);
+router.post('/home-members/:id/delete', requireRecentReauth as any, ModerationController.deleteHomeMember as any);
 
 export const moderationRoutes = router;

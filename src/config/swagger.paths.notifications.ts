@@ -36,13 +36,13 @@ export const notificationsPaths = {
     },
 
     '/notifications/push/subscribe': {
-      post: operation('Notifications', 'Register a Web Push or FCM device subscription', {
+      post: operation('Notifications', 'Register a Web Push subscription', {
         auth: 'member',
         body: 'JsonObject',
         responses: { 201: json('Push subscription saved.') },
         errors: [400, 401],
       }),
-      delete: operation('Notifications', 'Remove a Web Push or FCM device subscription', {
+      delete: operation('Notifications', 'Remove a Web Push subscription', {
         auth: 'member',
         body: 'JsonObject',
         responses: { 200: json('Push subscription removed.') },

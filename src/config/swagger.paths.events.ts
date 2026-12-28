@@ -1,5 +1,7 @@
 import { enumQuery, idParam, intQuery, json, listCursor, operation, stringQuery, text, userIdParam } from './swagger.helpers';
 
+const messageIdParam = { ...idParam, name: 'messageId' };
+
 /** events operations. Values are unchanged from the single-file contract. */
 export const eventsPaths = {
     '/events': {
@@ -12,6 +14,8 @@ export const eventsPaths = {
           stringQuery('category', 'Category code, or ALL.'),
           enumQuery('tab', ['my_events'], 'With a member credential, restrict to events they attend.'),
           enumQuery('scope', ['upcoming', 'past'], 'Defaults to upcoming.'),
+          enumQuery('when', ['today', 'weekend'], 'Upcoming only, in Swedish time. The weekend starts Friday at 17:00.'),
+          enumQuery('free', ['1'], 'Only events that cost nothing.'),
           stringQuery('q', 'Case-insensitive title, Persian title or venue search (max 80 characters).'),
           intQuery('limit', { min: 1, max: 100, default: 50 }),
           listCursor,
@@ -78,6 +82,42 @@ export const eventsPaths = {
         params: [idParam, userIdParam],
         responses: { 200: json('Updated check-in timestamp.') },
         errors: [401, 403, 404, 409],
+      }),
+    },
+
+    '/events/{id}/attendees/{userId}/remove': {
+      post: operation('Events', 'Remove an approved guest', {
+        auth: 'member',
+        description:
+          'Host only. The guest loses the private details and the chat and cannot join again; the freed spot goes to the waitlist.',
+        params: [idParam, userIdParam],
+        body: 'AttendeeDecisionRequest',
+        bodyRequired: false,
+        responses: { 200: json('Guest removed and notified.') },
+        errors: [400, 401, 403, 404, 409],
+      }),
+    },
+
+    '/events/{id}/permanent': {
+      delete: operation('Events', 'Permanently delete an event nobody joined', {
+        auth: 'member',
+        description:
+          'Host only. Refused with EVENT_HAS_GUESTS once anyone joined or asked to join, and with EVENT_UNDER_MODERATION for a hidden or reported event.',
+        params: [idParam],
+        responses: { 200: json('Event deleted.') },
+        errors: [401, 403, 404, 409],
+      }),
+    },
+
+    '/events/mine': {
+      get: operation('Events', "List the caller's own events", {
+        auth: 'member',
+        params: [
+          enumQuery('tab', ['going', 'hosting', 'waiting', 'saved', 'past'], 'Required list.'),
+          listCursor,
+        ],
+        responses: { 200: json('Event cards with the caller relation and paging metadata.') },
+        errors: [400, 401],
       }),
     },
 
@@ -176,9 +216,63 @@ export const eventsPaths = {
       post: operation('Events', 'Send a message to the event group chat', {
         auth: 'member',
         params: [idParam],
-        body: 'SendMessageRequest',
+        body: 'SendEventMessageRequest',
         responses: { 201: json('Created event group chat message.') },
         errors: [400, 401, 403, 404, 409],
+      }),
+    },
+
+    '/events/{id}/comments': {
+      get: operation('Events', 'List public comments on an event', {
+        auth: 'member',
+        description: 'Open to every member who can see the event, before joining.',
+        params: [
+          idParam,
+          intQuery('limit', { min: 1, max: 100, default: 50 }),
+          stringQuery('before', 'ISO timestamp cursor for older comments.'),
+        ],
+        responses: { 200: json('Public comments and archive status.') },
+        errors: [400, 401, 404],
+      }),
+      post: operation('Events', 'Post a public comment on an event', {
+        auth: 'member',
+        params: [idParam],
+        body: 'SendEventMessageRequest',
+        responses: { 201: json('Created comment.') },
+        errors: [400, 401, 404, 409],
+      }),
+    },
+
+    '/events/{id}/messages/{messageId}': {
+      patch: operation('Events', 'Edit an own chat message or comment', {
+        auth: 'member',
+        description: 'Author only, within 15 minutes of sending.',
+        params: [idParam, messageIdParam],
+        body: 'EditEventMessageRequest',
+        responses: { 200: json('Edited message.') },
+        errors: [400, 401, 403, 404, 409],
+      }),
+      delete: operation('Events', 'Delete a chat message or comment', {
+        auth: 'member',
+        description: 'The author or the event host. A placeholder stays in the conversation.',
+        params: [idParam, messageIdParam],
+        responses: { 200: json('Deleted message placeholder.') },
+        errors: [401, 404],
+      }),
+    },
+
+    '/events/{id}/mute': {
+      put: operation('Events', 'Mute message notifications for an event', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 200: json('Mute state.') },
+        errors: [401, 404],
+      }),
+      delete: operation('Events', 'Unmute message notifications for an event', {
+        auth: 'member',
+        params: [idParam],
+        responses: { 200: json('Mute state.') },
+        errors: [401],
       }),
     },
 

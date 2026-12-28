@@ -3,7 +3,9 @@ import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { recordAttendance } from '../../services/attendanceHistory';
+import { emitEventChatChanged } from '../../services/eventSystemMessages';
 import { emitNotificationFrame } from '../../services/notificationFrames';
+import { deliverRsvpNotice } from '../../services/rsvpNotices';
 import { getSocketIO } from '../chat/chat.gateway';
 import { eventHasBlockedAttendee, isBlockedPair } from './events.shared';
 
@@ -89,20 +91,22 @@ export async function promoteNextWaitlisted(
   return { userId: nextInLine.userId, notice };
 }
 
-export function notifyWaitlistPromotion(
+export async function notifyWaitlistPromotion(
   promoted: {
     userId: string;
     notice: { id: string; type: string; data: string; createdAt: Date };
   } | null,
   eventId: string
-): void {
+): Promise<void> {
   if (!promoted) return;
+  emitEventChatChanged(eventId);
   const io = getSocketIO();
   emitNotificationFrame(io, promoted.userId, 'event_notification', promoted.notice);
   io?.to(promoted.userId).emit('event_changed', {
     eventId,
     kind: 'EVENT_WAITLIST_PROMOTED',
   });
+  await deliverRsvpNotice(promoted.userId, promoted.notice);
 }
 
 export const waitlistHandlers = {
@@ -166,18 +170,21 @@ export const waitlistHandlers = {
           message: 'This event has open spots; join directly instead.',
         });
       }
-      if ((await isBlockedPair(userId, event.hostId)) || (await eventHasBlockedAttendee(id, userId))) {
+      const [blockedWithHost, blockedAttendee, existing] = await Promise.all([
+        isBlockedPair(userId, event.hostId),
+        eventHasBlockedAttendee(id, userId),
+        prisma.eventAttendee.findUnique({
+          where: { eventId_userId: { eventId: id, userId } },
+          select: { status: true },
+        }),
+      ]);
+      if (blockedWithHost || blockedAttendee) {
         return res.status(403).json({
           success: false,
           code: 'EVENT_UNAVAILABLE',
           message: 'This event is not available',
         });
       }
-
-      const existing = await prisma.eventAttendee.findUnique({
-        where: { eventId_userId: { eventId: id, userId } },
-        select: { status: true },
-      });
       if (existing?.status === 'APPROVED') {
         return res.status(409).json({ success: false, message: 'You are already attending this event' });
       }

@@ -23,6 +23,11 @@ import { prisma } from '../db/prisma';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETENTION_INTERVAL_MS = DAY_MS;
 const RETENTION_TRANSACTION_TIMEOUT_MS = 120_000;
+/**
+ * A deleted event message keeps its text this long, so a report made just
+ * after the delete can still be reviewed. Then only the empty placeholder stays.
+ */
+const DELETED_MESSAGE_TEXT_DAYS = 30;
 
 /**
  * Stable lock name. It is intentionally not derived from the configured
@@ -37,7 +42,8 @@ export type RetentionClass =
   | 'readNotifications'
   | 'unreadNotifications'
   | 'sentEmail'
-  | 'failedEmail';
+  | 'failedEmail'
+  | 'deletedEventMessages';
 
 export interface RetentionWindows {
   sessionDays: number;
@@ -75,6 +81,7 @@ function zeroCounts(): Record<RetentionClass, number> {
     unreadNotifications: 0,
     sentEmail: 0,
     failedEmail: 0,
+    deletedEventMessages: 0,
   };
 }
 
@@ -188,6 +195,11 @@ export async function runRetention(options: RunRetentionOptions = {}): Promise<R
     createdAt: { lt: cut.failedEmail },
   };
 
+  const deletedMessageWhere: Prisma.EventChatMessageWhereInput = {
+    deletedAt: { lt: new Date(now - DELETED_MESSAGE_TEXT_DAYS * DAY_MS) },
+    text: { not: '' },
+  };
+
   const result = await prisma.$transaction(
     async (tx) => {
       const lock = await tx.$queryRaw<{ locked: boolean }[]>`
@@ -205,6 +217,7 @@ export async function runRetention(options: RunRetentionOptions = {}): Promise<R
         counts.unreadNotifications = await tx.notification.count({ where: unreadNotificationWhere });
         counts.sentEmail = await tx.emailOutbox.count({ where: sentEmailWhere });
         counts.failedEmail = await tx.emailOutbox.count({ where: failedEmailWhere });
+        counts.deletedEventMessages = await tx.eventChatMessage.count({ where: deletedMessageWhere });
       } else {
         counts.sessions = (await tx.session.deleteMany({ where: sessionWhere })).count;
         counts.authTokens = (await tx.authToken.deleteMany({ where: authTokenWhere })).count;
@@ -215,6 +228,9 @@ export async function runRetention(options: RunRetentionOptions = {}): Promise<R
         ).count;
         counts.sentEmail = (await tx.emailOutbox.deleteMany({ where: sentEmailWhere })).count;
         counts.failedEmail = (await tx.emailOutbox.deleteMany({ where: failedEmailWhere })).count;
+        counts.deletedEventMessages = (
+          await tx.eventChatMessage.updateMany({ where: deletedMessageWhere, data: { text: '' } })
+        ).count;
       }
       return { skipped: null, counts };
     },

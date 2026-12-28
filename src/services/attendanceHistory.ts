@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma';
+import { postEventSystemMessage } from './eventSystemMessages';
 
 /** A cancellation inside this window is "late" and counts against the guest. */
 export const LATE_CANCEL_MINUTES = 24 * 60;
@@ -25,6 +26,7 @@ const RECENT_LIMIT = 5;
  * Append one fact. Callers pass the transaction that changes the RSVP, so a
  * rollback cannot leave a record for a join or cancellation that did not
  * happen. The table's trigger rejects update and delete for every role.
+ * Every approved join passes here, so the chat's join notice is written here too.
  */
 export async function recordAttendance(
   tx: Prisma.TransactionClient,
@@ -45,6 +47,13 @@ export async function recordAttendance(
       leadMinutes: input.leadMinutes ?? null,
     },
   });
+  if (input.kind === 'JOINED') {
+    await postEventSystemMessage(tx, {
+      eventId: input.eventId,
+      senderId: input.userId,
+      type: 'GUEST_JOINED',
+    });
+  }
 }
 
 /**
@@ -66,7 +75,8 @@ export async function attendanceSummariesFor(
   const [counts, lateCounts, recentRows] = await Promise.all([
     prisma.attendanceRecord.groupBy({
       by: ['userId', 'kind'],
-      where: { userId: { in: unique } },
+      // A host removing a guest is not a cancellation by that guest.
+      where: { userId: { in: unique }, NOT: { kind: 'CANCELLED', actor: 'HOST' } },
       _count: { _all: true },
     }),
     prisma.attendanceRecord.groupBy({
@@ -74,6 +84,7 @@ export async function attendanceSummariesFor(
       where: {
         userId: { in: unique },
         kind: 'CANCELLED',
+        actor: { not: 'HOST' },
         leadMinutes: { lt: LATE_CANCEL_MINUTES },
       },
       _count: { _all: true },
@@ -81,7 +92,7 @@ export async function attendanceSummariesFor(
     Promise.all(
       unique.map((userId) =>
         prisma.attendanceRecord.findMany({
-          where: { userId, kind: 'CANCELLED' },
+          where: { userId, kind: 'CANCELLED', actor: { not: 'HOST' } },
           orderBy: { createdAt: 'desc' },
           take: RECENT_LIMIT,
           select: {

@@ -175,6 +175,14 @@ export const usersPaths = {
       }),
     },
 
+    '/users/preview': {
+      get: operation('Users', 'Member cards for guests', {
+        description:
+          'The newest members who are adults, have a city and are not in private mode, suspended, deleted or demo accounts. Only the fields printed on the card are returned; there is no id and no paging.',
+        responses: { 200: json('Up to 12 cards: first name, avatarUrl, city and at most three interests.') },
+      }),
+    },
+
     '/users/random': {
       get: operation('Users', 'Sample members for signed-in discovery', {
         auth: 'member',

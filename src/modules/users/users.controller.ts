@@ -15,6 +15,7 @@ export const UsersController = {
   exportMe: profileMethods.exportMe,
   deleteMe: profileMethods.deleteMe,
   getNearby: discoveryMethods.getNearby,
+  getPreview: discoveryMethods.getPreview,
   getRandom: discoveryMethods.getRandom,
   getUserById: discoveryMethods.getUserById,
   requestHostReview: safetyMethods.requestHostReview,

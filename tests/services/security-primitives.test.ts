@@ -72,6 +72,7 @@ describe('email page copy', () => {
       name: 'سام',
       emailNotifications: true,
       eventReminders: false,
+      weeklyDigest: true,
       lang: 'fa',
     });
     expect(fa).toContain('سام، انتخاب کن چه ایمیل‌هایی');
@@ -82,6 +83,7 @@ describe('email page copy', () => {
       name: 'Sam',
       emailNotifications: false,
       eventReminders: true,
+      weeklyDigest: false,
       lang: 'sv',
     });
     expect(sv).toContain('Sam, välj vilka mejl du vill få');

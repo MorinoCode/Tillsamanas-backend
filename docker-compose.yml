@@ -46,6 +46,9 @@ services:
         NEXT_PUBLIC_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
         NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${WEB_SENTRY_ENVIRONMENT:-}
         NEXT_PUBLIC_SENTRY_RELEASE: ${WEB_SENTRY_RELEASE:-}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${WEB_GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_APPLE_CLIENT_ID: ${WEB_APPLE_CLIENT_ID:-}
+        NEXT_PUBLIC_APPLE_REDIRECT_URI: ${WEB_APPLE_REDIRECT_URI:-}
     restart: unless-stopped
     ports:
       - "${WEB_PORT:-3344}:3344"
@@ -57,10 +60,15 @@ services:
       # next.config.mjs computes the CSP at server start; the same DSN that was
       # baked into the bundle must be present here or the CSP blocks ingest.
       NEXT_PUBLIC_SENTRY_DSN: ${WEB_SENTRY_DSN:-}
+      # Same reason: the CSP only allows a provider whose client ID is set.
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${WEB_GOOGLE_CLIENT_ID:-}
+      NEXT_PUBLIC_APPLE_CLIENT_ID: ${WEB_APPLE_CLIENT_ID:-}
       # Server components must use the compose network, not the browser origin.
       API_INTERNAL_URL: ${WEB_API_INTERNAL_URL:-http://lb/api/v1}
       # Serves /<key>.txt for IndexNow when the same value is set on the API.
       INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       # Mobile association files: AASA and assetlinks.json read these at request
       # time. Keep ANDROID_CERT_SHA256 the same value the API receives below so
       # published assetlinks fingerprints match the origins derived for WebAuthn.
@@ -113,6 +121,11 @@ services:
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-}
       INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      # Accepted ID-token audiences. Empty keeps that provider off (503).
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      APPLE_CLIENT_IDS: ${APPLE_CLIENT_IDS:-}
       MAIL_TRANSPORT: http
       # Passed through explicitly. Config refuses to boot without a provider
       # key, so report alerts and bounce suppression cannot be silently off.

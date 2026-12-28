@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { findCity } from '../../data/cities';
 import { containsPrivateVenue } from '../../utils/privateLocation';
@@ -48,6 +49,41 @@ type EventRow = {
   host: { name: string; avatarUrl: string; isVerified: boolean; deletedAt: Date | null };
   _count?: { attendees: number };
 };
+
+/** Exactly the columns `cardOf` needs, plus the approved guest count. */
+export const EVENT_CARD_SELECT = {
+  id: true,
+  title: true,
+  persianTitle: true,
+  category: true,
+  startsAt: true,
+  endsAt: true,
+  city: true,
+  venue: true,
+  priceSEK: true,
+  isFree: true,
+  imageUrl: true,
+  spotsLeft: true,
+  description: true,
+  createdAt: true,
+  updatedAt: true,
+  cancelledAt: true,
+  cancelledReason: true,
+  hiddenAt: true,
+  isDemo: true,
+  hostId: true,
+  joinPolicy: true,
+  publicArea: true,
+  privateVenue: true,
+  privateVenueHistory: true,
+  privateDetails: true,
+  swishNumber: true,
+  swishRecipient: true,
+  latitude: true,
+  longitude: true,
+  host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
+  _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
+} as const satisfies Prisma.EventSelect;
 
 export function cardOf(event: EventRow, attendeeCount: number, viewer: EventViewer = {}) {
   const canSeePrivate = canSeePrivateEventDetails(viewer);
@@ -188,6 +224,7 @@ export async function loadHost(userId: string) {
 }
 
 export async function isBlockedPair(a: string, b: string): Promise<boolean> {
+  if (a === b) return false;
   const count = await prisma.block.count({
     where: {
       OR: [

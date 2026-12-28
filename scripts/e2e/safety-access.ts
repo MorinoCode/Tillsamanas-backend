@@ -371,6 +371,7 @@ async function register(label: string): Promise<Account> {
       password: PASSWORD,
       name: `Safety ${label}`,
       city: 'Stockholm',
+      interests: ['Coffee / Fika'],
       age: 30,
       acceptGuidelines: true,
     },

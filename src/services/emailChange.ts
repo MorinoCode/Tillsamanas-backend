@@ -260,6 +260,7 @@ export async function confirmEmailChange(input: {
         where: { userId: request.userId, revokedAt: null },
         data: revokedSessionData(),
       });
+      await tx.pushSubscription.deleteMany({ where: { userId: request.userId } });
       // A password-reset link issued for the old address must not outlive the
       // email change: the attacker holding the old mailbox could otherwise
       // reset the password after every session was revoked.

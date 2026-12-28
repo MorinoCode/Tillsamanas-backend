@@ -7,6 +7,7 @@ import { initRateLimiters } from './middlewares/rateLimit';
 import { initSocketIO } from './modules/chat/chat.gateway';
 import { startEmailWorker } from './services/emailOutbox';
 import { startEmailCanary } from './services/emailCanary';
+import { createWeeklyDigests } from './services/weeklyDigest';
 import { startOpsMonitor } from './services/opsMonitor';
 import {
   captureUnhandled,
@@ -44,7 +45,7 @@ async function bootstrap() {
   // Durable notifications, reminders and retries. It runs in-process so a
   // single-container deployment needs no extra scheduler; the dedupe keys make
   // it safe if a second instance also runs it.
-  const stopEmailWorker = startEmailWorker();
+  const stopEmailWorker = startEmailWorker(createWeeklyDigests);
   // The first enqueue is awaited so the ops monitor cannot race it and report
   // a false "canary missing" on a fresh deployment.
   const stopEmailCanary = await startEmailCanary();

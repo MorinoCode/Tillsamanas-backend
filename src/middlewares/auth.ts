@@ -3,6 +3,7 @@ import { verifyToken } from '../utils/jwt';
 import { prisma } from '../db/prisma';
 import { recordAuthUnauthorized } from '../services/authMetrics';
 import { config } from '../config';
+import { isProfileComplete } from '../services/profileCompleteness';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Do not write on every request: one update per five active minutes keeps the
@@ -25,7 +26,7 @@ export interface AuthenticatedRequest extends Request {
  * reset take effect immediately instead of leaving a valid access token alive
  * until it expires.
  */
-export type SessionState = 'active' | 'suspended' | 'invalid';
+export type SessionState = 'active' | 'onboarding' | 'suspended' | 'invalid';
 
 export async function sessionState(decoded: {
   userId: string;
@@ -41,7 +42,17 @@ export async function sessionState(decoded: {
       idleExpiresAt: true,
       absoluteExpiresAt: true,
       expiresAt: true,
-      user: { select: { deletedAt: true, suspendedAt: true, suspendedUntil: true } }
+      user: {
+        select: {
+          deletedAt: true,
+          suspendedAt: true,
+          suspendedUntil: true,
+          name: true,
+          age: true,
+          city: true,
+          interests: true,
+        }
+      }
     }
   });
   if (!session || session.userId !== decoded.userId) return 'invalid';
@@ -81,14 +92,16 @@ export async function sessionState(decoded: {
       data: { lastUsedAt: now, idleExpiresAt },
     });
   }
-  return 'active';
+  return isProfileComplete(session.user) ? 'active' : 'onboarding';
 }
 
+/** The session itself is live; a member who is still onboarding has one too. */
 export async function hasActiveSession(decoded: {
   userId: string;
   sid?: string;
 }): Promise<boolean> {
-  return (await sessionState(decoded)) === 'active';
+  const state = await sessionState(decoded);
+  return state === 'active' || state === 'onboarding';
 }
 
 /** A suspension is active until explicitly lifted or its `suspendedUntil` passes. */
@@ -100,10 +113,11 @@ export function isSuspended(user: {
   return !user.suspendedUntil || user.suspendedUntil.getTime() > Date.now();
 }
 
-export async function requireAuth(
+async function authenticate(
   req: AuthenticatedRequest,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
+  allowOnboarding: boolean
 ) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -128,17 +142,25 @@ export async function requireAuth(
 
   // A database outage is not a rejected credential. Passing it to the error
   // handler keeps clients from clearing a valid session on a 5xx.
-  let active: boolean;
+  let state: SessionState;
   try {
-    active = await hasActiveSession(decoded);
+    state = await sessionState(decoded);
   } catch (error) {
     return next(error);
   }
-  if (!active) {
+  if (state === 'suspended' || state === 'invalid') {
     recordAuthUnauthorized();
     return res.status(401).json({
       success: false,
       message: 'Invalid or expired authentication token'
+    });
+  }
+
+  if (state === 'onboarding' && !allowOnboarding) {
+    return res.status(403).json({
+      success: false,
+      code: 'ONBOARDING_REQUIRED',
+      message: 'Complete your profile (name, age, city and interests) first'
     });
   }
 
@@ -149,6 +171,22 @@ export async function requireAuth(
   };
 
   next();
+}
+
+/**
+ * Member routes. Sign-up collects no name or age, so the 16-99 rule is only
+ * proven once onboarding is done; until then the account cannot take part.
+ */
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  return authenticate(req, res, next, false);
+}
+
+/**
+ * Account routes a member needs before or without onboarding: their own
+ * profile, sessions, export, deletion and the profile photo upload.
+ */
+export function requireAccount(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  return authenticate(req, res, next, true);
 }
 
 export async function optionalAuth(
@@ -176,8 +214,8 @@ export async function optionalAuth(
   } catch (error) {
     return next(error);
   }
-  if (state === 'suspended') {
-    // A suspended member is still allowed to browse public routes as a
+  if (state === 'suspended' || state === 'onboarding') {
+    // A suspended member, or one who has not finished onboarding, is still allowed to browse public routes as a
     // guest. requireAuth above keeps rejecting the same token everywhere
     // membership or writes are required.
     return next();

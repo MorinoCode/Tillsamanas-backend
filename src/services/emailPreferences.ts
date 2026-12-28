@@ -15,6 +15,7 @@ interface PageCopy {
   intro: (name: string) => string;
   notifications: string;
   reminders: string;
+  digest: string;
   save: string;
   saved: string;
   invalidTitle: string;
@@ -29,15 +30,16 @@ const COPY: Record<Language, PageCopy> = {
   fa: {
     title: 'تنظیمات ایمیل تیل‌ساماناس',
     intro: (name) => `${name}، انتخاب کن چه ایمیل‌هایی از تیل‌ساماناس دریافت کنی.`,
-    notifications: 'به‌روزرسانی ایونت‌ها و دعوت‌نامه‌ها',
+    notifications: 'ایونت‌ها، درخواست‌های حضور و دعوت‌نامه‌ها',
     reminders: 'یادآوری ۲۴ ساعت پیش از ایونت',
+    digest: 'ایمیل هفتگی ایونت‌های شهر من',
     save: 'ذخیرهٔ تنظیمات',
     saved: 'تنظیماتت ذخیره شد.',
     invalidTitle: 'این لینک معتبر نیست',
     invalidBody:
       'این لینک نامعتبر است یا منقضی شده. آخرین ایمیلی را که از تیل‌ساماناس دریافت کرده‌ای دوباره باز کن.',
     unsubReady:
-      'با تأیید، ایمیل‌های دعوت، تغییر ایونت و یادآوری برای این آدرس ارسال نمی‌شوند. ایمیل‌های امنیتی مثل بازیابی رمز و تأیید ایمیل همچنان ارسال می‌شوند.',
+      'با تأیید، ایمیل‌های دعوت، درخواست حضور، تغییر ایونت، یادآوری و ایمیل هفتگی برای این آدرس ارسال نمی‌شوند. ایمیل‌های امنیتی مثل بازیابی رمز و تأیید ایمیل همچنان ارسال می‌شوند.',
     unsubButton: 'لغو اشتراک',
     unsubDone: 'اشتراک ایمیل‌های عضوی لغو شد.',
     unsubAlready: 'اشتراک ایمیل‌های عضوی این حساب از قبل لغو شده است.',
@@ -45,15 +47,16 @@ const COPY: Record<Language, PageCopy> = {
   sv: {
     title: 'E-postinställningar – Tillsamanas',
     intro: (name) => `${name}, välj vilka mejl du vill få från Tillsamanas.`,
-    notifications: 'Evenemangsuppdateringar och inbjudningar',
+    notifications: 'Evenemang, förfrågningar om plats och inbjudningar',
     reminders: 'Påminnelse 24 timmar före evenemanget',
+    digest: 'Veckomejl med evenemang i min stad',
     save: 'Spara inställningar',
     saved: 'Dina inställningar sparades.',
     invalidTitle: 'Länken är inte giltig',
     invalidBody:
       'Den här länken är ogiltig eller har gått ut. Öppna den senaste länken i ett mejl från oss.',
     unsubReady:
-      'Om du bekräftar skickas inga inbjudningar, evenemangsändringar eller påminnelser till den här adressen. Säkerhetsmejl som lösenordsåterställning och e-postbekräftelse skickas fortfarande.',
+      'Om du bekräftar skickas inga inbjudningar, svar om plats, evenemangsändringar, påminnelser eller veckomejl till den här adressen. Säkerhetsmejl som lösenordsåterställning och e-postbekräftelse skickas fortfarande.',
     unsubButton: 'Avsluta prenumerationen',
     unsubDone: 'Prenumerationen på medlemsmejl är avslutad.',
     unsubAlready: 'Prenumerationen på medlemsmejl är redan avslutad för det här kontot.',
@@ -61,15 +64,16 @@ const COPY: Record<Language, PageCopy> = {
   en: {
     title: 'Tillsamanas email preferences',
     intro: (name) => `${name}, choose which Tillsamanas emails you want.`,
-    notifications: 'Event updates and invitations',
+    notifications: 'Event updates, join requests and invitations',
     reminders: '24-hour event reminders',
+    digest: 'Weekly email with events in my city',
     save: 'Save preferences',
     saved: 'Your preferences were saved.',
     invalidTitle: 'This link is not valid',
     invalidBody:
       'This preferences link is invalid or has expired. Open the newest link in an email from Tillsamanas.',
     unsubReady:
-      'Confirming stops invitation, event-change and reminder emails for this address. Security emails such as password reset and verification are still sent.',
+      'Confirming stops invitation, join-request, event-change, reminder and weekly emails for this address. Security emails such as password reset and verification are still sent.',
     unsubButton: 'Unsubscribe',
     unsubDone: 'You are unsubscribed from member emails.',
     unsubAlready: 'Member emails are already unsubscribed for this account.',
@@ -103,6 +107,7 @@ export function preferencesPage(input: {
   name: string;
   emailNotifications: boolean;
   eventReminders: boolean;
+  weeklyDigest: boolean;
   lang: Language;
   saved?: boolean;
 }): string {
@@ -121,6 +126,9 @@ export function preferencesPage(input: {
   <label><input type="checkbox" name="eventReminders" value="on"${
     input.eventReminders ? ' checked' : ''
   }> ${escapeHtml(copy.reminders)}</label>
+  <label><input type="checkbox" name="weeklyDigest" value="on"${
+    input.weeklyDigest ? ' checked' : ''
+  }> ${escapeHtml(copy.digest)}</label>
   <button type="submit">${escapeHtml(copy.save)}</button>
 </form>
 <p><small>${escapeHtml(EMAIL_PAGE_SECURITY[input.lang])}</small></p>`

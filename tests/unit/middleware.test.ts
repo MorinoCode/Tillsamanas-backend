@@ -26,6 +26,7 @@ import {
   hasActiveSession,
   isSuspended,
   optionalAuth,
+  requireAccount,
   requireAuth,
   sessionState,
 } from '../../src/middlewares/auth';
@@ -60,6 +61,15 @@ function request(overrides: Record<string, any> = {}) {
 }
 
 const future = (minutes = 1) => new Date(Date.now() + minutes * 60_000);
+const liveUser = {
+  deletedAt: null,
+  suspendedAt: null,
+  suspendedUntil: null,
+  name: 'Member One',
+  age: 30,
+  city: 'Stockholm',
+  interests: 'fika',
+};
 const past = () => new Date(Date.now() - 60_000);
 
 beforeEach(() => {
@@ -73,7 +83,7 @@ beforeEach(() => {
     idleExpiresAt: future(),
     absoluteExpiresAt: future(),
     expiresAt: future(),
-    user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+    user: { ...liveUser },
   });
 });
 
@@ -86,7 +96,7 @@ describe('session state', () => {
       idleExpiresAt: future(),
       absoluteExpiresAt: future(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
   });
 
@@ -108,7 +118,7 @@ describe('session state', () => {
       idleExpiresAt: future(),
       absoluteExpiresAt: future(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('invalid');
 
@@ -127,7 +137,7 @@ describe('session state', () => {
       userId: 'u1',
       revokedAt: new Date(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('invalid');
 
@@ -138,7 +148,7 @@ describe('session state', () => {
       idleExpiresAt: future(),
       absoluteExpiresAt: future(),
       expiresAt: past(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('invalid');
 
@@ -149,7 +159,7 @@ describe('session state', () => {
       idleExpiresAt: past(),
       absoluteExpiresAt: future(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('invalid');
 
@@ -160,7 +170,7 @@ describe('session state', () => {
       idleExpiresAt: future(),
       absoluteExpiresAt: past(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('invalid');
   });
@@ -174,7 +184,7 @@ describe('session state', () => {
       idleExpiresAt: future(),
       absoluteExpiresAt: absolute,
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     await expect(sessionState({ userId: 'u1', sid: 's1' })).resolves.toBe('active');
     expect(prismaMocks.sessionUpdateMany).toHaveBeenCalledWith(
@@ -237,7 +247,7 @@ describe('requireAuth', () => {
       userId: 'u1',
       revokedAt: new Date(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     const revoked = response();
     await requireAuth(
@@ -274,6 +284,56 @@ describe('requireAuth', () => {
     );
     expect(res.statusCode).not.toBe(401);
     expect(next).toHaveBeenCalledWith(expect.any(Error));
+  });
+});
+
+describe('members who have not finished onboarding', () => {
+  const token = () => generateToken({ userId: 'u1', sid: 's1' });
+  const authed = () => request({ headers: { authorization: `Bearer ${token()}` } });
+  const signInAs = (fields: Record<string, unknown>) =>
+    prismaMocks.sessionFindUnique.mockResolvedValue({
+      userId: 'u1',
+      revokedAt: null,
+      lastUsedAt: new Date(),
+      idleExpiresAt: future(),
+      absoluteExpiresAt: future(),
+      expiresAt: future(),
+      user: { ...liveUser, ...fields },
+    });
+
+  it.each([{ name: '' }, { age: null }, { age: 15 }, { city: '' }, { interests: '' }])(
+    'keeps %o out of member routes but not out of account routes',
+    async (fields) => {
+      signInAs(fields);
+      const blocked = response();
+      const next = vi.fn();
+      await requireAuth(authed(), blocked, next);
+      expect(blocked.statusCode).toBe(403);
+      expect(blocked.body.code).toBe('ONBOARDING_REQUIRED');
+      expect(next).not.toHaveBeenCalled();
+
+      const req = authed();
+      await requireAccount(req, response(), next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(req.user).toMatchObject({ id: 'u1' });
+      await expect(hasActiveSession({ userId: 'u1', sid: 's1' })).resolves.toBe(true);
+    }
+  );
+
+  it('serves them public routes as a guest', async () => {
+    signInAs({ age: null });
+    const req = authed();
+    const next = vi.fn();
+    await optionalAuth(req, response(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user).toBeUndefined();
+  });
+
+  it('still rejects a suspended or revoked account on account routes', async () => {
+    signInAs({ suspendedAt: new Date() });
+    const res = response();
+    await requireAccount(authed(), res, vi.fn());
+    expect(res.statusCode).toBe(401);
   });
 });
 
@@ -329,7 +389,7 @@ describe('optionalAuth', () => {
       userId: 'u1',
       revokedAt: new Date(),
       expiresAt: future(),
-      user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+      user: { ...liveUser },
     });
     const revoked = response();
     await optionalAuth(

@@ -213,6 +213,7 @@ export async function deleteMe(req: AuthenticatedRequest, res: Response, next: N
         where: { OR: [{ followerId: userId }, { hostId: userId }] },
       });
       await tx.eventChatMessage.deleteMany({ where: { senderId: userId } });
+      await tx.eventMute.deleteMany({ where: { userId } });
       await tx.notification.deleteMany({ where: { userId } });
       // A pending invitation must not outlive the account: accepting it would
       // open a conversation with somebody who can no longer answer. Accepted
@@ -284,6 +285,19 @@ export async function deleteMe(req: AuthenticatedRequest, res: Response, next: N
           where: { email: { equals: user.email, mode: 'insensitive' } },
         });
       }
+      // RSVP mail to a host names the requester, and an answer can carry the
+      // host's own words.
+      await tx.emailOutbox.deleteMany({
+        where: {
+          kind: 'event_rsvp',
+          OR: [
+            { dedupeKey: { contains: `:${userId}:` } },
+            ...[...hostedEventIds].map((id) => ({
+              dedupeKey: { startsWith: `event-rsvp:${id}:` },
+            })),
+          ],
+        },
+      });
       const accountMailKeys = [
         ...hostReviewIds.map((id) => 'host-review:' + id),
         ...authoredReportIds.map((id) => 'report:' + id),
@@ -330,6 +344,7 @@ export async function deleteMe(req: AuthenticatedRequest, res: Response, next: N
           canHostOverride: false,
           emailNotifications: false,
           eventReminders: false,
+          weeklyDigest: false,
           suspendedAt: null,
           suspendedUntil: null,
           suspensionReason: null,

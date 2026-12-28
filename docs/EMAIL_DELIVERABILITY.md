@@ -53,8 +53,9 @@ deploy cannot silently drop password-reset mail.
 
 ## RFC 8058 one-click unsubscribe
 
-Member-facing mail — invitations, event changes, cancellations and 24-hour
-reminders — carries both headers:
+Member-facing mail — invitations, join requests and their answers, event
+changes, cancellations, 24-hour reminders and the opt-in weekly email — carries
+both headers:
 
 ```
 List-Unsubscribe: <https://api.tillsamanas.se/api/v1/email/unsubscribe?token=…>
@@ -66,8 +67,8 @@ List-Unsubscribe-Post: List-Unsubscribe=One-Click
 - `GET` on that URI **never changes state**. It renders a localized confirmation
   page, because link scanners, prefetchers and curious humans issue GETs.
 - `POST` accepts the RFC 8058 body `List-Unsubscribe=One-Click` (or an empty
-  body / the page form) and answers **200**. It turns `emailNotifications` and
-  `eventReminders` off, clears queued member mail for that address, and is
+  body / the page form) and answers **200**. It turns `emailNotifications`,
+  `eventReminders` and `weeklyDigest` off, clears queued member mail for that address, and is
   idempotent: repeating it is still 200.
 - Security mail — verification, password reset, account-deletion receipt — and
   team alerts carry **no** `List-Unsubscribe` header, no preference link and no

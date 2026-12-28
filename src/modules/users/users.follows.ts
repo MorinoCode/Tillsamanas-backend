@@ -17,6 +17,7 @@ export const followMethods = {
           },
         },
         orderBy: { createdAt: 'desc' },
+        take: 200,
         select: {
           hostId: true,
           createdAt: true,
@@ -52,23 +53,22 @@ export const followMethods = {
       if (followerId === hostId) {
         return res.status(400).json({ success: false, message: 'You cannot follow yourself' });
       }
-      const host = await prisma.user.findUnique({
-        where: { id: hostId },
-        select: { id: true, deletedAt: true },
-      });
-      if (!host || host.deletedAt) {
-        return res.status(404).json({ success: false, message: 'Member not found' });
-      }
-      const blocked = await prisma.block.findFirst({
-        where: {
-          OR: [
-            { blockerId: followerId, blockedId: hostId },
-            { blockerId: hostId, blockedId: followerId },
-          ],
-        },
-        select: { id: true },
-      });
-      if (blocked) {
+      const [host, blocked] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id: hostId },
+          select: { id: true, deletedAt: true },
+        }),
+        prisma.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: followerId, blockedId: hostId },
+              { blockerId: hostId, blockedId: followerId },
+            ],
+          },
+          select: { id: true },
+        }),
+      ]);
+      if (!host || host.deletedAt || blocked) {
         return res.status(404).json({ success: false, message: 'Member not found' });
       }
 

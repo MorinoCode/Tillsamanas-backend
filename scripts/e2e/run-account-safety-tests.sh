@@ -133,6 +133,9 @@ npm run test:e2e
 log "running the safety/access acceptance suite"
 npm run test:safety
 
+log "running the event management acceptance suite"
+npm run test:event-management
+
 kill "$API_PID" >/dev/null 2>&1 || true
 wait "$API_PID" >/dev/null 2>&1 || true
 API_PID=""

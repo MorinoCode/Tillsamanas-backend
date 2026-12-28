@@ -98,6 +98,7 @@ describe('Phase 3 community engagement handlers', () => {
         update: vi.fn().mockResolvedValue({}),
       },
       attendanceRecord: { create: vi.fn().mockResolvedValue({}) },
+      eventChatMessage: { deleteMany: vi.fn(), create: vi.fn() },
       notification: {
         create: vi.fn().mockResolvedValue({
           id: 'n-1',

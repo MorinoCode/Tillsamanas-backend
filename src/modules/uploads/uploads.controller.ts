@@ -9,13 +9,62 @@ import {
   isValidUploadFilename,
   isValidUploadKind,
   saveUploadedImage,
+  type UploadKind,
 } from '../../services/imageUpload';
+
+/** Validates a raw image body, stores it as WebP and answers with its URL. */
+export async function storeUploadedImage(req: Request, res: Response, kind: UploadKind) {
+  const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  if (buffer.length === 0) {
+    return res.status(400).json({
+      success: false,
+      code: 'EMPTY_UPLOAD',
+      message: 'Image body is required.',
+    });
+  }
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    return res.status(413).json({
+      success: false,
+      code: 'UPLOAD_TOO_LARGE',
+      message: 'Image must be 5 MB or smaller.',
+    });
+  }
+  if (!detectImageMime(buffer)) {
+    return res.status(400).json({
+      success: false,
+      code: 'UNSUPPORTED_IMAGE_TYPE',
+      message: 'Only JPEG, PNG, and WebP images are supported.',
+    });
+  }
+
+  try {
+    const saved = await saveUploadedImage(buffer, kind);
+    return res.status(201).json({
+      success: true,
+      data: {
+        url: saved.url,
+        path: saved.relativePath,
+        width: saved.width,
+        height: saved.height,
+        sizeBytes: saved.sizeBytes,
+        format: 'webp',
+      },
+    });
+  } catch {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_IMAGE',
+      message: 'Could not process the uploaded image.',
+    });
+  }
+}
 
 export const UploadsController = {
   /** POST /api/v1/uploads/image?kind=avatar|event */
   async uploadImage(req: AuthenticatedRequest, res: Response) {
     const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'event';
-    if (!isValidUploadKind(rawKind)) {
+    // `home` is written only by the admin panel, never by a member.
+    if (!isValidUploadKind(rawKind) || rawKind === 'home') {
       return res.status(400).json({
         success: false,
         code: 'INVALID_UPLOAD_KIND',
@@ -23,49 +72,7 @@ export const UploadsController = {
       });
     }
 
-    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (buffer.length === 0) {
-      return res.status(400).json({
-        success: false,
-        code: 'EMPTY_UPLOAD',
-        message: 'Image body is required.',
-      });
-    }
-    if (buffer.length > MAX_UPLOAD_BYTES) {
-      return res.status(413).json({
-        success: false,
-        code: 'UPLOAD_TOO_LARGE',
-        message: 'Image must be 5 MB or smaller.',
-      });
-    }
-    if (!detectImageMime(buffer)) {
-      return res.status(400).json({
-        success: false,
-        code: 'UNSUPPORTED_IMAGE_TYPE',
-        message: 'Only JPEG, PNG, and WebP images are supported.',
-      });
-    }
-
-    try {
-      const saved = await saveUploadedImage(buffer, rawKind);
-      return res.status(201).json({
-        success: true,
-        data: {
-          url: saved.url,
-          path: saved.relativePath,
-          width: saved.width,
-          height: saved.height,
-          sizeBytes: saved.sizeBytes,
-          format: 'webp',
-        },
-      });
-    } catch {
-      return res.status(400).json({
-        success: false,
-        code: 'INVALID_IMAGE',
-        message: 'Could not process the uploaded image.',
-      });
-    }
+    return storeUploadedImage(req, res, rawKind);
   },
 
   /** GET /uploads/:kind/:filename */

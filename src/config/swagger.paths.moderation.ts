@@ -159,6 +159,99 @@ export const moderationPaths = {
       }),
     },
 
+    '/moderation/home-cards': {
+      get: operation('Moderation', 'List every home page card, inactive ones included', {
+        auth: 'moderator',
+        description: moderationNetworkNote,
+        responses: { 200: json('Cards in display order.') },
+        errors: [401, 403],
+      }),
+      post: operation('Moderation', 'Add a card to the end of the home page carousel', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        body: 'HomeCardRequest',
+        responses: { 201: json('Created card.') },
+        errors: [400, 401, 403],
+      }),
+    },
+
+    '/moderation/home-cards/image': {
+      post: operation('Moderation', 'Upload a home page card image', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED). Accepts raw JPEG, PNG or WebP bytes (max 5 MB) and stores a metadata-free WebP.`,
+        responses: { 201: json('Optimized WebP image URL and dimensions.') },
+        errors: [400, 401, 403],
+      }),
+    },
+
+    '/moderation/home-cards/order': {
+      post: operation('Moderation', 'Set the display order of the home page cards', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED). The list must name every card exactly once.`,
+        body: 'HomeCardOrderRequest',
+        responses: { 200: json('Order saved.') },
+        errors: [400, 401, 403, 409],
+      }),
+    },
+
+    '/moderation/home-cards/{id}': {
+      post: operation('Moderation', 'Replace the image, link, text and visibility of a card', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        params: [idParam],
+        body: 'HomeCardRequest',
+        responses: { 200: json('Updated card.') },
+        errors: [400, 401, 403, 404],
+      }),
+    },
+
+    '/moderation/home-cards/{id}/delete': {
+      post: operation('Moderation', 'Delete a home page card', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        params: [idParam],
+        responses: { 200: json('Card deleted.') },
+        errors: [401, 403, 404],
+      }),
+    },
+
+    '/moderation/home-members': {
+      get: operation('Moderation', 'List every home page member card, inactive ones included', {
+        auth: 'moderator',
+        description: moderationNetworkNote,
+        responses: { 200: json('Member cards, newest first.') },
+        errors: [401, 403],
+      }),
+      post: operation('Moderation', 'Add a member card to the home page', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        body: 'HomeMemberRequest',
+        responses: { 201: json('Created member card.') },
+        errors: [400, 401, 403],
+      }),
+    },
+
+    '/moderation/home-members/{id}': {
+      post: operation('Moderation', 'Replace the photo, age, text and visibility of a member card', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        params: [idParam],
+        body: 'HomeMemberRequest',
+        responses: { 200: json('Updated member card.') },
+        errors: [400, 401, 403, 404],
+      }),
+    },
+
+    '/moderation/home-members/{id}/delete': {
+      post: operation('Moderation', 'Delete a home page member card', {
+        auth: 'moderator',
+        description: `${moderationNetworkNote} Requires a recent re-authentication (403 REAUTH_REQUIRED).`,
+        params: [idParam],
+        responses: { 200: json('Member card deleted.') },
+        errors: [401, 403, 404],
+      }),
+    },
+
     '/moderation/host-reviews': {
       get: operation('Moderation', 'List manual host-review requests', {
         auth: 'moderator',

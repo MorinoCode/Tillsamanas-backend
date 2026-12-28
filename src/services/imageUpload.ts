@@ -4,7 +4,7 @@ import path from 'path';
 import sharp from 'sharp';
 import { config } from '../config';
 
-export type UploadKind = 'avatar' | 'event';
+export type UploadKind = 'avatar' | 'event' | 'home';
 
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 const SAFE_FILENAME_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/i;
@@ -12,6 +12,7 @@ const SAFE_FILENAME_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 const DIMENSIONS: Record<UploadKind, { width: number; height: number; fit: 'cover' | 'inside' }> = {
   avatar: { width: 512, height: 512, fit: 'cover' },
   event: { width: 1600, height: 900, fit: 'inside' },
+  home: { width: 1600, height: 1600, fit: 'inside' },
 };
 
 /** Inspect raw file header bytes instead of trusting Content-Type. */
@@ -49,7 +50,7 @@ export function getUploadRootDir(): string {
 }
 
 export function isValidUploadKind(value: unknown): value is UploadKind {
-  return value === 'avatar' || value === 'event';
+  return value === 'avatar' || value === 'event' || value === 'home';
 }
 
 export function isValidUploadFilename(filename: string): boolean {

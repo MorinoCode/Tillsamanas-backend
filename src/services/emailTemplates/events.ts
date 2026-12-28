@@ -2,6 +2,38 @@ import type { Language } from '../lang';
 
 export type EventChange = 'time' | 'venue' | 'city' | 'capacity' | 'title' | 'price';
 
+/** Join requests, the host's answer and a place from the waitlist. */
+export type RsvpMailKind = 'requested' | 'approved' | 'rejected' | 'promoted';
+
+interface RsvpMailInput {
+  title: string;
+  /** The member asking for a place; absent once their account is gone. */
+  name?: string;
+  when: string;
+  reason?: string | null;
+  url: string;
+}
+
+interface DigestInput {
+  city: string;
+  events: Array<{ title: string; when: string; url: string }>;
+  allUrl: string;
+}
+
+interface RsvpCopy {
+  someone: string;
+  subject: Record<RsvpMailKind, (title: string, name: string) => string>;
+  next: Record<RsvpMailKind, string>;
+  when: (when: string) => string;
+  reason: (reason: string) => string;
+}
+
+interface DigestCopy {
+  subject: (city: string) => string;
+  intro: string;
+  all: string;
+}
+
 interface EventCopy {
   inviteSubject: (sender: string) => string;
   inviteEventBody: (sender: string, title: string) => string;
@@ -145,5 +177,110 @@ export function eventReminderEmail(
   return {
     subject: copy.reminderSubject(title),
     text: copy.reminderBody(title, when, venue, icsUrl),
+  };
+}
+
+const RSVP_COPY: Record<Language, RsvpCopy> = {
+  fa: {
+    someone: 'یک عضو',
+    subject: {
+      requested: (title, name) => `${name} می‌خواهد به «${title}» بیاید`,
+      approved: (title) => `جای تو در «${title}» تأیید شد`,
+      rejected: (title) => `درخواستت برای «${title}» پذیرفته نشد`,
+      promoted: (title) => `در «${title}» جا باز شد و جای تو قطعی است`,
+    },
+    next: {
+      requested: 'درخواست را ببین و جواب بده:',
+      approved: 'جزئیات ایونت:',
+      rejected: 'ایونت‌های خودت را اینجا ببین:',
+      promoted: 'از لیست انتظار به فهرست مهمان‌ها آمدی. اگر نمی‌توانی بیایی، از صفحهٔ ایونت خارج شو تا جا به نفر بعد برسد:',
+    },
+    when: (when) => `زمان: ${when}`,
+    reason: (reason) => `پیام میزبان: ${reason}`,
+  },
+  sv: {
+    someone: 'En medlem',
+    subject: {
+      requested: (title, name) => `${name} vill komma på «${title}»`,
+      approved: (title) => `Du har fått plats på «${title}»`,
+      rejected: (title) => `Din förfrågan till «${title}» godkändes inte`,
+      promoted: (title) => `En plats blev ledig: du är med på «${title}»`,
+    },
+    next: {
+      requested: 'Se förfrågan och svara:',
+      approved: 'Mer om evenemanget:',
+      rejected: 'Se dina evenemang här:',
+      promoted: 'Du har flyttats från väntelistan till gästlistan. Om du inte kan komma, lämna evenemanget så att nästa person får platsen:',
+    },
+    when: (when) => `Tid: ${when}`,
+    reason: (reason) => `Meddelande från värden: ${reason}`,
+  },
+  en: {
+    someone: 'A member',
+    subject: {
+      requested: (title, name) => `${name} wants to join “${title}”`,
+      approved: (title) => `You have a place at “${title}”`,
+      rejected: (title) => `Your request to join “${title}” was declined`,
+      promoted: (title) => `A place opened up: you are in for “${title}”`,
+    },
+    next: {
+      requested: 'See the request and answer it:',
+      approved: 'Event details:',
+      rejected: 'See your events here:',
+      promoted: 'You moved from the waitlist to the guest list. If you cannot come, leave the event so the next person gets the place:',
+    },
+    when: (when) => `Time: ${when}`,
+    reason: (reason) => `Message from the host: ${reason}`,
+  },
+};
+
+export function rsvpEmail(
+  lang: Language,
+  kind: RsvpMailKind,
+  input: RsvpMailInput
+): { subject: string; text: string } {
+  const copy = RSVP_COPY[lang];
+  const subject = copy.subject[kind](input.title, input.name || copy.someone);
+  return {
+    subject,
+    text: [
+      subject,
+      copy.when(input.when),
+      ...(input.reason ? [copy.reason(input.reason)] : []),
+      `${copy.next[kind]}\n${input.url}`,
+    ].join('\n\n'),
+  };
+}
+
+const DIGEST_COPY: Record<Language, DigestCopy> = {
+  fa: {
+    subject: (city) => `ایونت‌های این هفته در ${city}`,
+    intro: 'این ایونت‌ها در هفت روز آینده در شهر تو برگزار می‌شوند:',
+    all: 'همهٔ ایونت‌های شهر تو:',
+  },
+  sv: {
+    subject: (city) => `Veckans evenemang i ${city}`,
+    intro: 'Det här händer i din stad de kommande sju dagarna:',
+    all: 'Alla evenemang i din stad:',
+  },
+  en: {
+    subject: (city) => `This week’s events in ${city}`,
+    intro: 'This is happening in your city in the next seven days:',
+    all: 'All events in your city:',
+  },
+};
+
+export function weeklyDigestEmail(
+  lang: Language,
+  input: DigestInput
+): { subject: string; text: string } {
+  const copy = DIGEST_COPY[lang];
+  return {
+    subject: copy.subject(input.city),
+    text: [
+      copy.intro,
+      ...input.events.map((event) => `${event.title}\n${event.when}\n${event.url}`),
+      `${copy.all}\n${input.allUrl}`,
+    ].join('\n\n'),
   };
 }

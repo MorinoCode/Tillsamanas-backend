@@ -3,9 +3,11 @@ import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { emitNotificationFrame } from '../../services/notificationFrames';
+import { deliverRsvpNotice } from '../../services/rsvpNotices';
 import { getSocketIO } from '../chat/chat.gateway';
 import { eventHasBlockedAttendee, isBlockedPair } from './events.shared';
 import { recordAttendance } from '../../services/attendanceHistory';
+import { emitEventChatChanged } from '../../services/eventSystemMessages';
 import { notifyWaitlistPromotion, promoteNextWaitlisted } from './events.waitlist';
 
 // Repeated request/withdraw cycles for the same pair collapse into one host
@@ -57,14 +59,6 @@ export const rsvpHandlers = {
           message: 'This event was cancelled',
         });
       }
-      if (await isBlockedPair(userId, event.hostId)) {
-        return res.status(403).json({
-          success: false,
-          code: 'EVENT_UNAVAILABLE',
-          message: 'This event is not available',
-        });
-      }
-
       const hasEnded = event.endsAt
         ? event.endsAt.getTime() <= Date.now()
         : event.startsAt.getTime() <= Date.now();
@@ -76,9 +70,20 @@ export const rsvpHandlers = {
         });
       }
 
-      const existingRSVP = await prisma.eventAttendee.findUnique({
-        where: { eventId_userId: { eventId: id, userId } },
-      });
+      const [blockedWithHost, existingRSVP] = await Promise.all([
+        isBlockedPair(userId, event.hostId),
+        prisma.eventAttendee.findUnique({
+          where: { eventId_userId: { eventId: id, userId } },
+        }),
+      ]);
+
+      if (blockedWithHost) {
+        return res.status(403).json({
+          success: false,
+          code: 'EVENT_UNAVAILABLE',
+          message: 'This event is not available',
+        });
+      }
 
       if (existingRSVP?.status === 'REJECTED') {
         return res.status(409).json({
@@ -152,7 +157,7 @@ export const rsvpHandlers = {
           if (io && typeof (io as any).in === 'function') {
             (io as any).in(userId).socketsLeave?.(`event_chat_${id}`);
           }
-          notifyWaitlistPromotion(promoted, id);
+          await notifyWaitlistPromotion(promoted, id);
         } catch (err: any) {
           if (err?.code !== 'P2025') throw err;
         }
@@ -260,6 +265,7 @@ export const rsvpHandlers = {
           });
         }
         isGoing = joinResult === 'joined';
+        if (isGoing) emitEventChatChanged(id);
         rsvpStatus = joinResult === 'requested' ? 'PENDING' : 'APPROVED';
       }
 
@@ -315,6 +321,7 @@ export const rsvpHandlers = {
             eventId: id,
             kind: 'EVENT_RSVP_REQUESTED',
           });
+          await deliverRsvpNotice(event.hostId, notice);
         }
       }
 

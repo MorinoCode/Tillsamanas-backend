@@ -13,7 +13,13 @@ import {
   MAX_EVENT_LIMIT,
   SHARED_EVENT_CONTEXT_LIMIT,
 } from './events.schemas';
-import { cardOf, commaList, isBlockedPair } from './events.shared';
+import { eventWindow, type EventWindow } from '../../utils/stockholm';
+import { cardOf, commaList, EVENT_CARD_SELECT, isBlockedPair } from './events.shared';
+
+/** `when=` as a known window; anything else means no date filter. */
+function parseEventWindow(value: unknown): EventWindow | null {
+  return value === 'today' || value === 'weekend' ? value : null;
+}
 
 /** Read-only calendar and detail handlers. */
 export const readHandlers = {
@@ -52,6 +58,18 @@ export const readHandlers = {
           ? { OR: [{ endsAt: { lte: now } }, { endsAt: null, startsAt: { lt: now } }] }
           : { OR: [{ endsAt: { gt: now } }, { endsAt: null, startsAt: { gte: now } }] },
       ];
+      const window = scope === 'upcoming' ? parseEventWindow(req.query.when) : null;
+      if (window) {
+        const { from, to } = eventWindow(window, now);
+        // An event that began earlier but is still running belongs to the window.
+        feedFilters.push(
+          { startsAt: { lt: to } },
+          { OR: [{ startsAt: { gte: from } }, { endsAt: { gt: from } }] }
+        );
+      }
+      if (req.query.free === '1') {
+        feedFilters.push({ OR: [{ isFree: true }, { priceSEK: 0 }] });
+      }
       if (q) {
         // Search only public copy. Events with a private venue (current or
         // historical) are excluded so q cannot confirm a hidden address that
@@ -99,39 +117,7 @@ export const readHandlers = {
             ? { attendees: { some: { userId: currentUserId, status: 'APPROVED' } } }
             : {}),
         },
-        select: {
-          id: true,
-          title: true,
-          persianTitle: true,
-          category: true,
-          startsAt: true,
-          endsAt: true,
-          city: true,
-          venue: true,
-          priceSEK: true,
-          isFree: true,
-          imageUrl: true,
-          spotsLeft: true,
-          description: true,
-          createdAt: true,
-          updatedAt: true,
-          cancelledAt: true,
-          cancelledReason: true,
-          hiddenAt: true,
-          isDemo: true,
-          hostId: true,
-          joinPolicy: true,
-          publicArea: true,
-          privateVenue: true,
-          privateVenueHistory: true,
-          privateDetails: true,
-          swishNumber: true,
-          swishRecipient: true,
-          latitude: true,
-          longitude: true,
-          host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
-          _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
-        },
+        select: EVENT_CARD_SELECT,
         orderBy: [{ startsAt: scope === 'past' ? 'desc' : 'asc' }, { id: 'asc' }],
         take: limit + 1,
       });
@@ -184,66 +170,77 @@ export const readHandlers = {
       const currentUserId = req.user?.id;
       const { id } = req.params;
 
-      const ev = await prisma.event.findUnique({
-        where: { id },
-        select: {
-          id: true,
-          title: true,
-          persianTitle: true,
-          category: true,
-          startsAt: true,
-          endsAt: true,
-          city: true,
-          venue: true,
-          priceSEK: true,
-          isFree: true,
-          imageUrl: true,
-          spotsLeft: true,
-          description: true,
-          createdAt: true,
-          updatedAt: true,
-          cancelledAt: true,
-          cancelledReason: true,
-          hiddenAt: true,
-          isDemo: true,
-          hostId: true,
-          joinPolicy: true,
-          publicArea: true,
-          privateVenue: true,
-          privateVenueHistory: true,
-          privateDetails: true,
-          swishNumber: true,
-          swishRecipient: true,
-          latitude: true,
-          longitude: true,
-          host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
-          _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
-          attendees: {
+      const baseEventSelect = {
+        id: true,
+        title: true,
+        persianTitle: true,
+        category: true,
+        startsAt: true,
+        endsAt: true,
+        city: true,
+        venue: true,
+        priceSEK: true,
+        isFree: true,
+        imageUrl: true,
+        spotsLeft: true,
+        description: true,
+        createdAt: true,
+        updatedAt: true,
+        cancelledAt: true,
+        cancelledReason: true,
+        hiddenAt: true,
+        isDemo: true,
+        hostId: true,
+        joinPolicy: true,
+        publicArea: true,
+        privateVenue: true,
+        privateVenueHistory: true,
+        privateDetails: true,
+        swishNumber: true,
+        swishRecipient: true,
+        latitude: true,
+        longitude: true,
+        host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
+        _count: { select: { attendees: { where: { status: 'APPROVED' as const } } } },
+      } as const;
+
+      // Anonymous viewers never receive attendee rows or viewer RSVP status,
+      // so skip joining the attendee + user tables for public/SEO reads.
+      const ev = currentUserId
+        ? await prisma.event.findUnique({
+            where: { id },
             select: {
-              userId: true,
-              status: true,
-              decidedAt: true,
-              decisionReason: true,
-              checkedInAt: true,
-              user: {
+              ...baseEventSelect,
+              attendees: {
                 select: {
-                  id: true,
-                  name: true,
-                  age: true,
-                  avatarUrl: true,
-                  isVerified: true,
-                  deletedAt: true,
-                  bio: true,
-                  interests: true,
-                  languages: true,
-                  city: true,
-                  createdAt: true,
+                  userId: true,
+                  status: true,
+                  decidedAt: true,
+                  decisionReason: true,
+                  checkedInAt: true,
+                  user: {
+                    select: {
+                      id: true,
+                      name: true,
+                      age: true,
+                      avatarUrl: true,
+                      isVerified: true,
+                      deletedAt: true,
+                      bio: true,
+                      interests: true,
+                      languages: true,
+                      city: true,
+                      createdAt: true,
+                    },
+                  },
                 },
               },
             },
-          },
-        },
-      });
+          })
+        : await prisma.event.findUnique({
+            where: { id },
+            select: baseEventSelect,
+          });
 
       if (!ev) {
         return res.status(404).json({ success: false, message: 'Event not found' });
@@ -259,8 +256,9 @@ export const readHandlers = {
       }
 
       const isHost = currentUserId === ev.hostId;
+      const attendees = 'attendees' in ev && Array.isArray(ev.attendees) ? ev.attendees : [];
       const viewerAttendee = currentUserId
-        ? ev.attendees.find((attendee) => attendee.userId === currentUserId)
+        ? attendees.find((attendee) => attendee.userId === currentUserId)
         : undefined;
       const isGoing = viewerAttendee?.status === 'APPROVED';
       const approved = isHost || isGoing;
@@ -270,7 +268,7 @@ export const readHandlers = {
       // that a host is evaluating them, or receive this host's aggregate view.
       // Only current requests need the expensive aggregates.
       const pendingGuestIds = isHost
-        ? ev.attendees
+        ? attendees
             .filter(
               (attendee) =>
                 attendee.userId !== ev.hostId &&
@@ -308,7 +306,7 @@ export const readHandlers = {
             { endsAt: null, startsAt: { gte: now } },
           ],
         };
-        const [hostedCounts, approvedRows] = await Promise.all([
+        const [hostedCounts, approvedRows, attendanceByUser] = await Promise.all([
           prisma.event.groupBy({
             by: ['hostId'],
             // Cancelled events are not evidence that someone has hosted.
@@ -341,6 +339,7 @@ export const readHandlers = {
             },
             orderBy: { event: { startsAt: 'asc' } },
           }),
+          attendanceSummariesFor(pendingGuestIds),
         ]);
 
         const hostedByUser = new Map(
@@ -378,9 +377,8 @@ export const readHandlers = {
           if (!mutual) continue;
           addShared(row.userId, event);
         }
-        const attendanceByUser = await attendanceSummariesFor(pendingGuestIds);
 
-        for (const attendee of ev.attendees) {
+        for (const attendee of attendees) {
           if (attendee.status !== 'PENDING' || attendee.user.deletedAt) continue;
           const user = attendee.user;
           const shared = [...(sharedByUser.get(attendee.userId) || [])].sort((a, b) =>
@@ -413,7 +411,7 @@ export const readHandlers = {
           // Only the host gets a guest list. Other members see the count.
           ...(isHost
             ? {
-                attendees: ev.attendees
+                attendees: attendees
                   .filter((attendee) => attendee.userId !== ev.hostId)
                   .map((attendee) => ({
                     id: attendee.user.id,

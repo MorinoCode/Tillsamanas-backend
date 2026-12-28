@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
+import { authorizeEventChannel } from '../events/events.chat';
 import { REPORT_REASONS, type ReportReason } from '../../services/guidelines';
 import { config } from '../../config';
 import { enqueueEmail, kickEmailOutbox } from '../../services/emailOutbox';
@@ -19,6 +20,30 @@ const createReportSchema = z.object({
 });
 
 const MAX_REPORTS_PER_DAY = 10;
+
+/**
+ * An event chat message or public comment the reporter can see. A stranger to
+ * a private chat gets the same answer as for an id that does not exist.
+ */
+async function reportedEventMessage(messageId: string, reporterId: string) {
+  const row = await prisma.eventChatMessage.findFirst({
+    where: { id: messageId, hiddenAt: null, deletedAt: null, systemType: null },
+    select: {
+      id: true,
+      eventId: true,
+      channel: true,
+      senderId: true,
+      text: true,
+      createdAt: true,
+      editedAt: true,
+      sender: { select: { id: true, name: true, email: true } },
+      event: { select: { title: true } },
+    },
+  });
+  if (!row) return null;
+  const access = await authorizeEventChannel(row.eventId, reporterId, row.channel);
+  return access.allowed ? row : null;
+}
 
 /**
  * A minimal, durable moderation queue.
@@ -104,34 +129,55 @@ export const ReportsController = {
             },
           },
         });
-        if (!message) {
+        const eventMessage = message ? null : await reportedEventMessage(body.targetId, reporterId);
+        if (!message && !eventMessage) {
           return res.status(404).json({ success: false, message: 'Message not found' });
         }
-        const participant =
-          message.conversation.user1Id === reporterId ||
-          message.conversation.user2Id === reporterId;
-        if (!participant) {
-          return res.status(404).json({ success: false, message: 'Message not found' });
-        }
-        if (message.senderId === reporterId) {
-          return res.status(400).json({ success: false, message: 'You cannot report your own message' });
-        }
-        targetUserId = message.senderId;
-        evidence = {
-          snapshotAt: new Date().toISOString(),
-          message: {
-            id: message.id,
-            text: message.text,
-            createdAt: message.createdAt.toISOString(),
-            sender: message.sender,
-            conversation: {
-              id: message.conversation.id,
-              contextType: message.conversation.contextType,
-              contextTitle: message.conversation.contextTitle,
-              participants: [message.conversation.user1, message.conversation.user2],
+        if (eventMessage) {
+          if (eventMessage.senderId === reporterId) {
+            return res.status(400).json({ success: false, message: 'You cannot report your own message' });
+          }
+          targetUserId = eventMessage.senderId;
+          evidence = {
+            snapshotAt: new Date().toISOString(),
+            message: {
+              id: eventMessage.id,
+              text: eventMessage.text,
+              createdAt: eventMessage.createdAt.toISOString(),
+              editedAt: eventMessage.editedAt?.toISOString() ?? null,
+              sender: eventMessage.sender,
+              channel: eventMessage.channel,
+              eventId: eventMessage.eventId,
+              eventTitle: eventMessage.event.title,
             },
-          },
-        };
+          };
+        } else if (message) {
+          const participant =
+            message.conversation.user1Id === reporterId ||
+            message.conversation.user2Id === reporterId;
+          if (!participant) {
+            return res.status(404).json({ success: false, message: 'Message not found' });
+          }
+          if (message.senderId === reporterId) {
+            return res.status(400).json({ success: false, message: 'You cannot report your own message' });
+          }
+          targetUserId = message.senderId;
+          evidence = {
+            snapshotAt: new Date().toISOString(),
+            message: {
+              id: message.id,
+              text: message.text,
+              createdAt: message.createdAt.toISOString(),
+              sender: message.sender,
+              conversation: {
+                id: message.conversation.id,
+                contextType: message.conversation.contextType,
+                contextTitle: message.conversation.contextTitle,
+                participants: [message.conversation.user1, message.conversation.user2],
+              },
+            },
+          };
+        }
       }
 
       if (body.targetType === 'EVENT') {

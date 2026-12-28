@@ -13,6 +13,9 @@ export {
   eventUpdatedEmail,
   eventCancelledEmail,
   eventReminderEmail,
+  rsvpEmail,
+  weeklyDigestEmail,
+  type RsvpMailKind,
   type EventChange,
 } from './emailTemplates/events';
 export {

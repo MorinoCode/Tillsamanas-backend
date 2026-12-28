@@ -61,7 +61,7 @@ export const swaggerComponents = {
       },
       RegisterRequest: {
         type: 'object',
-        required: ['email', 'password', 'name', 'age', 'acceptGuidelines'],
+        required: ['email', 'password', 'acceptGuidelines'],
         properties: {
           email: { type: 'string', format: 'email' },
           password: { type: 'string', minLength: 8 },
@@ -172,6 +172,7 @@ export const swaggerComponents = {
           isHosting: { type: 'boolean' },
           emailNotifications: { type: 'boolean' },
           eventReminders: { type: 'boolean' },
+          weeklyDigest: { type: 'boolean' },
           locale: { type: 'string', enum: ['fa', 'sv', 'en'] },
           avatarUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         },
@@ -283,6 +284,29 @@ export const swaggerComponents = {
           planNote: { type: 'string', maxLength: 1000 },
         },
       },
+      SendEventMessageRequest: {
+        type: 'object',
+        required: ['text'],
+        properties: {
+          text: { type: 'string', minLength: 1, maxLength: 2000 },
+          clientMessageId: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 100,
+            description: 'Idempotency key: retries return the existing message.',
+          },
+          replyToId: {
+            type: 'string',
+            maxLength: 100,
+            description: 'Message being quoted; it must be in the same conversation.',
+          },
+        },
+      },
+      EditEventMessageRequest: {
+        type: 'object',
+        required: ['text'],
+        properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
+      },
       SendMessageRequest: {
         type: 'object',
         required: ['text'],
@@ -302,6 +326,7 @@ export const swaggerComponents = {
           token: { type: 'string', description: 'Capability token from the email footer; may instead be the query parameter.' },
           emailNotifications: { type: 'boolean' },
           eventReminders: { type: 'boolean' },
+          weeklyDigest: { type: 'boolean' },
         },
       },
       UnsubscribeRequest: {
@@ -370,6 +395,83 @@ export const swaggerComponents = {
         properties: {
           days: { type: 'integer', minimum: 1, maximum: 3650, default: 7 },
           reason: { type: 'string', minLength: 3, maxLength: 500 },
+        },
+      },
+      HomeCardText: {
+        type: 'object',
+        required: ['title', 'buttonLabel'],
+        properties: {
+          title: { type: 'string', minLength: 1, maxLength: 120 },
+          subtitle: { type: 'string', maxLength: 120 },
+          description: { type: 'string', maxLength: 600 },
+          buttonLabel: { type: 'string', minLength: 1, maxLength: 40 },
+          stats: {
+            type: 'array',
+            maxItems: 4,
+            items: {
+              type: 'object',
+              required: ['value'],
+              properties: {
+                value: { type: 'string', minLength: 1, maxLength: 24 },
+                label: { type: 'string', maxLength: 24 },
+              },
+            },
+          },
+        },
+      },
+      HomeCardRequest: {
+        type: 'object',
+        required: ['isActive', 'imageUrl', 'linkUrl', 'content'],
+        properties: {
+          isActive: { type: 'boolean' },
+          imageUrl: { type: 'string', maxLength: 2000 },
+          linkUrl: { type: 'string', maxLength: 2000 },
+          content: {
+            type: 'object',
+            required: ['fa', 'sv', 'en'],
+            properties: {
+              fa: { $ref: '#/components/schemas/HomeCardText' },
+              sv: { $ref: '#/components/schemas/HomeCardText' },
+              en: { $ref: '#/components/schemas/HomeCardText' },
+            },
+          },
+        },
+      },
+      HomeCardOrderRequest: {
+        type: 'object',
+        required: ['ids'],
+        properties: { ids: { type: 'array', items: { type: 'string' } } },
+      },
+      HomeMemberText: {
+        type: 'object',
+        required: ['name', 'city'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 60 },
+          city: { type: 'string', minLength: 1, maxLength: 60 },
+          bio: { type: 'string', maxLength: 300 },
+          interests: {
+            type: 'array',
+            maxItems: 3,
+            items: { type: 'string', minLength: 1, maxLength: 30 },
+          },
+        },
+      },
+      HomeMemberRequest: {
+        type: 'object',
+        required: ['isActive', 'imageUrl', 'age', 'content'],
+        properties: {
+          isActive: { type: 'boolean' },
+          imageUrl: { type: 'string', maxLength: 2000 },
+          age: { type: 'integer', minimum: 18, maximum: 120, nullable: true },
+          content: {
+            type: 'object',
+            required: ['fa', 'sv', 'en'],
+            properties: {
+              fa: { $ref: '#/components/schemas/HomeMemberText' },
+              sv: { $ref: '#/components/schemas/HomeMemberText' },
+              en: { $ref: '#/components/schemas/HomeMemberText' },
+            },
+          },
         },
       },
       ModerationAppealDecisionRequest: {

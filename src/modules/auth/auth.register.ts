@@ -85,8 +85,8 @@ export const registerHandlers = {
           data: {
             email,
             password: passwordHash,
-            name,
-            age,
+            name: name ?? '',
+            age: age ?? null,
             // Unknown is honest: never place a new member in Stockholm by
             // default just because the schema used to have that default.
             city: selectedCity?.name ?? '',

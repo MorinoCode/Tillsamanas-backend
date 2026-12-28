@@ -2,6 +2,8 @@ import { analyticsMethods } from './moderation.analytics.controller';
 import { authMethods } from './moderation.auth.controller';
 import { consoleMethods } from './moderation.console.controller';
 import { enforcementMethods } from './moderation.enforcement.controller';
+import { homeCardMethods } from './moderation.homeCards.controller';
+import { homeMemberMethods } from './moderation.homeMembers.controller';
 import { memberMethods } from './moderation.members.controller';
 import { reportMethods } from './moderation.reports.controller';
 
@@ -44,4 +46,14 @@ export const ModerationController = {
   actions: consoleMethods.actions,
   stats: consoleMethods.stats,
   analytics: analyticsMethods.analytics,
+  listHomeCards: homeCardMethods.listHomeCards,
+  createHomeCard: homeCardMethods.createHomeCard,
+  updateHomeCard: homeCardMethods.updateHomeCard,
+  deleteHomeCard: homeCardMethods.deleteHomeCard,
+  reorderHomeCards: homeCardMethods.reorderHomeCards,
+  uploadHomeCardImage: homeCardMethods.uploadHomeCardImage,
+  listHomeMembers: homeMemberMethods.listHomeMembers,
+  createHomeMember: homeMemberMethods.createHomeMember,
+  updateHomeMember: homeMemberMethods.updateHomeMember,
+  deleteHomeMember: homeMemberMethods.deleteHomeMember,
 };

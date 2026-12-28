@@ -40,7 +40,10 @@ export function session(overrides: Record<string, any> = {}): any {
     idleExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     absoluteExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
     expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    user: { deletedAt: null, suspendedAt: null, suspendedUntil: null },
+    user: {
+      deletedAt: null, suspendedAt: null, suspendedUntil: null,
+      name: 'Member One', age: 30, city: 'Stockholm', interests: 'fika',
+    },
     ...overrides,
   };
 }

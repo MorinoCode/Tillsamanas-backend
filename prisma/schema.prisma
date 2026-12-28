@@ -50,6 +50,12 @@ enum NotificationType {
   EVENT_RSVP_REJECTED
   EVENT_WAITLIST_PROMOTED
   HOST_NEW_EVENT
+  // Event conversation notices; the member can mute them per event.
+  EVENT_MESSAGE_REPLY
+  EVENT_HOST_MESSAGE
+  EVENT_COMMENT
+  // The host removed an approved guest.
+  EVENT_GUEST_REMOVED
   // Reporter and host-review outcomes. The payload carries ids only; the
   // moderator's note and any action on the reported member are never exposed.
   REPORT_RESOLVED
@@ -62,6 +68,13 @@ enum EventJoinPolicy {
   OPEN
   APPROVAL
   INVITE_ONLY
+}
+
+// CHAT is private to the host and approved guests. PUBLIC is the comment
+// section any signed-in member who can see the event may use before joining.
+enum EventMessageChannel {
+  CHAT
+  PUBLIC
 }
 
 enum AttendeeStatus {
@@ -91,6 +104,8 @@ enum ModerationTargetType {
   EVENT
   MESSAGE
   APPEAL
+  HOME_CARD
+  HOME_MEMBER
 }
 
 enum ModerationActionType {
@@ -110,6 +125,12 @@ enum ModerationActionType {
   USER_UNSUSPENDED
   APPEAL_ACCEPTED
   APPEAL_REJECTED
+  HOME_CARD_CREATED
+  HOME_CARD_UPDATED
+  HOME_CARD_DELETED
+  HOME_MEMBER_CREATED
+  HOME_MEMBER_UPDATED
+  HOME_MEMBER_DELETED
 }
 
 // Erasure is a soft delete. The database-level RESTRICT guard is intentionally
@@ -118,59 +139,62 @@ enum ModerationActionType {
 // cascades below are account-owned relationship rows and are reachable only by
 // a hard delete, which no product endpoint performs.
 model User {
-  id                   String    @id @default(uuid())
-  email                String?   @unique
-  phone                String?   @unique
-  password             String? // bcrypt hash
-  name                 String
+  id                    String    @id @default(uuid())
+  email                 String?   @unique
+  phone                 String?   @unique
+  password              String? // bcrypt hash
+  name                  String
   // Null until the member states it. The API used to invent 27 for everyone.
-  age                  Int?
+  age                   Int?
   // Verification is earned (email confirmation / moderation), never assumed.
-  isVerified           Boolean   @default(false)
+  isVerified            Boolean   @default(false)
   // Seeded sample members are excluded from discovery, so nobody mistakes a
   // fixture for a real neighbour.
-  isDemo               Boolean   @default(false)
+  isDemo                Boolean   @default(false)
   // Erasure is a soft delete: the row stays as an anonymous tombstone so
   // events and shared conversations never lose the other participant's data.
-  deletedAt            DateTime?
+  deletedAt             DateTime?
   // Manual hosting approval for the period before email delivery is proven.
-  canHostOverride      Boolean   @default(false)
+  canHostOverride       Boolean   @default(false)
   // Moderation suspension. A suspended member can browse public pages as a
   // guest, but cannot use an existing access token, sign in, chat, RSVP or host.
-  suspendedAt          DateTime?
-  suspendedUntil       DateTime?
-  suspensionReason     String?
-  suspendedBy          String?
-  guidelinesVersion    String?
-  guidelinesAcceptedAt DateTime?
+  suspendedAt           DateTime?
+  suspendedUntil        DateTime?
+  suspensionReason      String?
+  suspendedBy           String?
+  guidelinesVersion     String?
+  guidelinesAcceptedAt  DateTime?
   // Notification preferences. Security mail (reset/verify) ignores these.
-  emailNotifications   Boolean   @default(true)
-  eventReminders       Boolean   @default(true)
+  emailNotifications    Boolean   @default(true)
+  eventReminders        Boolean   @default(true)
+  // Opt-in: the weekly email with coming events in the member's city.
+  weeklyDigest          Boolean   @default(false)
   // Stored so transactional mail can be written in the member's language.
-  locale               String    @default("fa")
-  avatarUrl            String
-  photos               String    @default("[]") // JSON Array string
+  locale                String    @default("fa")
+  avatarUrl             String
+  photos                String    @default("[]") // JSON Array string
   // Empty until the member picks a city from the controlled list. Never a
   // default city: a default coordinate made every new account "nearby" in
   // Stockholm regardless of where they actually live.
-  city                 String    @default("")
-  latitude             Float?
-  longitude            Float?
-  languages            String    @default("FA,SV,EN")
-  bio                  String    @default("")
-  interests            String    @default("Coffee,Persian music,Poetry")
-  isHosting            Boolean   @default(false)
-  isPrivateMode        Boolean   @default(false)
-  googleId             String?   @unique
-  appleId              String?   @unique
+  city                  String    @default("")
+  latitude              Float?
+  longitude             Float?
+  languages             String    @default("FA,SV,EN")
+  bio                   String    @default("")
+  interests             String    @default("Coffee,Persian music,Poetry")
+  isHosting             Boolean   @default(false)
+  isPrivateMode         Boolean   @default(false)
+  googleId              String?   @unique
+  appleId               String?   @unique
   onboardingCompletedAt DateTime?
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   hostedEvents        Event[]              @relation("HostedEvents")
   eventRsvps          EventAttendee[]
   eventBookmarks      EventBookmark[]
   eventChatMessages   EventChatMessage[]
+  eventMutes          EventMute[]
   attendanceRecords   AttendanceRecord[]
   hostFollowsMade     HostFollow[]         @relation("HostFollowsMade")
   hostFollowers       HostFollow[]         @relation("HostFollowers")
@@ -197,6 +221,11 @@ model User {
   @@index([city, isPrivateMode])
   @@index([isPrivateMode])
   @@index([latitude, longitude])
+  // analytics signup buckets & admin cursor pagination
+  @@index([createdAt])
+  // admin member ILIKE search uses pg_trgm GIN indexes (no full table scan)
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 model Event {
@@ -257,13 +286,17 @@ model Event {
   attendees         EventAttendee[]
   bookmarks         EventBookmark[]
   chatMessages      EventChatMessage[]
+  mutes             EventMute[]
   invites           Invite[]
   attendanceRecords AttendanceRecord[]
 
   // feeds filter by city/category and page by startsAt
   @@index([city, category, startsAt])
+  @@index([city, startsAt])
   @@index([hostId])
   @@index([startsAt])
+  @@index([endsAt])
+  @@index([createdAt])
   @@index([cancelledAt])
   // server-side search: ILIKE '%q%' uses these GIN trigram indexes
   @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
@@ -290,26 +323,57 @@ model EventAttendee {
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([eventId, userId])
-  // "my events" / "going only" lookups by user
+  // approved counts per event & FIFO waitlist promotion ordered by joinedAt
+  @@index([eventId, status, joinedAt])
+  // "my events" / "going only" / personal calendar lookups by user & status
   @@index([userId])
+  @@index([userId, status])
 }
 
 model EventChatMessage {
-  id              String    @id @default(uuid())
+  id              String              @id @default(uuid())
   eventId         String
   senderId        String
   text            String
   clientMessageId String?
   hiddenAt        DateTime?
   hiddenReason    String?
-  createdAt       DateTime  @default(now())
+  createdAt       DateTime            @default(now())
+  channel         EventMessageChannel @default(CHAT)
+  // Server-written notice (GUEST_JOINED, EVENT_CHANGED, EVENT_CANCELLED). The
+  // client renders it in the viewer's language; `text` stays empty.
+  systemType      String?
+  // What changed, as a comma list ("time,place"); null for other notices.
+  systemDetail    String?
+  replyToId       String?
+  editedAt        DateTime?
+  // The row stays as a placeholder in the thread. Retention blanks the text.
+  deletedAt       DateTime?
+  deletedById     String?
 
-  event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  sender User  @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  event   Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sender  User               @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo EventChatMessage?  @relation("EventMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies EventChatMessage[] @relation("EventMessageReplies")
 
   @@unique([eventId, senderId, clientMessageId])
-  @@index([eventId, createdAt])
+  @@index([eventId, channel, createdAt])
   @@index([senderId, createdAt])
+  @@index([replyToId])
+  @@index([deletedAt])
+}
+
+// A member who muted one event's conversation notices.
+model EventMute {
+  userId    String
+  eventId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([userId, eventId])
+  @@index([eventId])
 }
 
 model EventBookmark {
@@ -373,6 +437,7 @@ model AttendanceRecord {
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+  @@index([userId, kind, createdAt])
   @@index([eventId, userId])
 }
 
@@ -394,9 +459,10 @@ model Invite {
   event        Event?            @relation(fields: [eventId], references: [id], onDelete: SetNull)
   conversation ChatConversation?
 
-  // inbox / sent lists
+  // inbox / sent lists & per-pair invite rate window
   @@index([recipientId, status, createdAt])
   @@index([senderId, createdAt])
+  @@index([senderId, recipientId, createdAt])
   @@index([eventId])
 }
 
@@ -450,34 +516,35 @@ model Message {
   // Postgres). Keying on the sender too means one user's reused id can never
   // return another user's message.
   @@unique([conversationId, senderId, clientMessageId])
-  // paginated history + unread counts
+  // paginated history + unread counts / mark-read updates
   @@index([conversationId, createdAt])
+  @@index([conversationId, isRead])
   @@index([senderId, createdAt])
 }
 
 model Session {
-  id         String    @id @default(uuid())
-  userId     String
+  id                String    @id @default(uuid())
+  userId            String
   // SHA-256 of the refresh token. The raw token exists only in the client.
-  tokenHash  String    @unique
+  tokenHash         String    @unique
   // The generation encoded in the current refresh token. Any older generation
   // is provably part of this session's rotation family, so reuse is detected
   // even after many rotations. The token itself is deterministic and only its
   // hash is stored.
-  tokenGeneration Int @default(0)
+  tokenGeneration   Int       @default(0)
   // Legacy random tokens (issued before the generation format) can only be
   // recognised one rotation deep; grace makes a concurrent tab idempotent.
   previousTokenHash String?
   replayTokenUntil  DateTime?
-  userAgent  String?
-  createdAt  DateTime  @default(now())
-  lastUsedAt DateTime  @default(now())
+  userAgent         String?
+  createdAt         DateTime  @default(now())
+  lastUsedAt        DateTime  @default(now())
   // Refresh expiry can move forward on rotation. The absolute cap never moves,
   // and the idle cap moves only while the member is active.
   idleExpiresAt     DateTime
   absoluteExpiresAt DateTime
-  expiresAt  DateTime
-  revokedAt  DateTime?
+  expiresAt         DateTime
+  revokedAt         DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -604,8 +671,11 @@ model Report {
 
   @@index([status, createdAt])
   @@index([status, readAt, createdAt])
+  @@index([status, resolvedAt])
   @@index([targetType, targetId])
+  @@index([targetUserId])
   @@index([reporterId])
+  @@index([reporterId, createdAt])
 }
 
 model Notification {
@@ -620,6 +690,8 @@ model Notification {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@index([type, createdAt])
   // Global retention scans: unread by age and read by readAt.
   @@index([createdAt])
   @@index([readAt, createdAt])
@@ -650,8 +722,11 @@ model EmailOutbox {
   @@index([userId])
   // The complaint-rate window counts SENT rows by sentAt.
   @@index([sentAt])
+  @@index([status, sentAt])
   // Retention prunes SENT/FAILED rows by age; keep that scan off a full table.
   @@index([status, createdAt])
+  // Ops canary & reminder cleanup lookups.
+  @@index([kind, status, createdAt])
 }
 
 model EmailSuppression {
@@ -728,7 +803,7 @@ model Moderator {
   actions        ModerationAction[]
   authEvents     ModeratorAuthEvent[]
   sessions       ModeratorSession[]
-  decidedAppeals ModerationAppeal[] @relation("DecidedAppeals")
+  decidedAppeals ModerationAppeal[]   @relation("DecidedAppeals")
 
   @@index([isActive])
 }
@@ -772,6 +847,34 @@ model ModerationAction {
   @@index([targetType, targetId, createdAt])
   @@index([moderatorId, createdAt])
   @@index([action, createdAt])
+}
+
+// Editorial cards of the home page carousel. They are written only from the
+// admin panel and are deliberately not linked to Event rows. `content` holds
+// the text per language; homeCards.schemas.ts owns its shape.
+model HomeCard {
+  id        String   @id @default(uuid())
+  position  Int
+  isActive  Boolean  @default(true)
+  imageUrl  String
+  linkUrl   String
+  content   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Editorial member cards of the home page. Discovery is members-only, so these
+// are written only from the admin panel and are deliberately not linked to User
+// rows. `content` holds the text per language; homeMembers.schemas.ts owns its
+// shape.
+model HomeMember {
+  id        String   @id @default(uuid())
+  isActive  Boolean  @default(true)
+  imageUrl  String
+  age       Int?
+  content   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 enum AppealStatus {
@@ -842,4 +945,5 @@ model ModeratorAuthEvent {
   @@index([createdAt])
   @@index([email, createdAt])
   @@index([expiresAt])
+  @@index([moderatorId])
 }

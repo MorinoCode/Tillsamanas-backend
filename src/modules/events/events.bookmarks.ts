@@ -1,7 +1,7 @@
 import { NextFunction, Response } from 'express';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
-import { cardOf, isBlockedPair } from './events.shared';
+import { cardOf, EVENT_CARD_SELECT, isBlockedPair } from './events.shared';
 
 export const bookmarkHandlers = {
   /** GET /api/v1/events/bookmarks */
@@ -28,41 +28,8 @@ export const bookmarkHandlers = {
           createdAt: true,
           event: {
             select: {
-              id: true,
-              title: true,
-              persianTitle: true,
-              category: true,
-              startsAt: true,
-              endsAt: true,
-              city: true,
-              venue: true,
-              priceSEK: true,
-              isFree: true,
-              imageUrl: true,
-              spotsLeft: true,
-              description: true,
-              createdAt: true,
-              updatedAt: true,
-              cancelledAt: true,
-              cancelledReason: true,
-              hiddenAt: true,
-              isDemo: true,
-              hostId: true,
-              joinPolicy: true,
-              publicArea: true,
-              privateVenue: true,
-              privateVenueHistory: true,
-              privateDetails: true,
-              swishNumber: true,
-              swishRecipient: true,
-              latitude: true,
-              longitude: true,
-              attendees: {
-                where: { userId },
-                select: { status: true },
-              },
-              host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
-              _count: { select: { attendees: { where: { status: 'APPROVED' } } } },
+              ...EVENT_CARD_SELECT,
+              attendees: { where: { userId }, select: { status: true } },
             },
           },
         },

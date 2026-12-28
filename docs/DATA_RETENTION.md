@@ -16,6 +16,7 @@ deleted here. Commands, dry-run rules and the operator procedure are in
 | Unread notifications | `Notification` | 365 days (`RETENTION_UNREAD_NOTIFICATION_DAYS`) | `readAt IS NULL AND createdAt < cutoff` | `retention.ts` |
 | Sent email | `EmailOutbox` | 90 days (`RETENTION_SENT_EMAIL_DAYS`) | `status = SENT` and `sentAt < cutoff` (legacy `sentAt IS NULL` uses `createdAt`) | `retention.ts` |
 | Failed email | `EmailOutbox` | 180 days (`RETENTION_FAILED_EMAIL_DAYS`) | `status = FAILED AND createdAt < cutoff` | `retention.ts` |
+| Deleted event messages | `EventChatMessage` | 30 days (fixed) | `deletedAt < cutoff`; only the text is blanked, the placeholder row stays | `retention.ts` |
 | Email complaints | `EmailComplaint` | 30 days | `createdAt < cutoff` | `pruneOldComplaints()` in `opsMonitor` |
 | Email bounces | `EmailBounce` | 30 days | `createdAt < cutoff` | `pruneOldBounces()` in `opsMonitor` |
 | Moderator auth events | `ModeratorAuthEvent` | 180 days | explicit `expiresAt`, fallback `createdAt` | `pruneModeratorAuthEvents()` |

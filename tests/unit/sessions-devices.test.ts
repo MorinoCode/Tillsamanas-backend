@@ -19,6 +19,7 @@ const prismaMocks = vi.hoisted(() => ({
   deviceCreate: vi.fn(),
   deviceUpdate: vi.fn(),
   deviceDeleteMany: vi.fn(),
+  pushDeleteMany: vi.fn(),
 }));
 const outbox = vi.hoisted(() => ({ enqueueEmail: vi.fn(), alertOps: vi.fn() }));
 const templates = vi.hoisted(() => ({ newDeviceEmail: vi.fn() }));
@@ -38,6 +39,7 @@ vi.mock('../../src/db/prisma', () => ({
       update: prismaMocks.deviceUpdate,
       deleteMany: prismaMocks.deviceDeleteMany,
     },
+    pushSubscription: { deleteMany: prismaMocks.pushDeleteMany },
   },
 }));
 vi.mock('../../src/services/emailOutbox', () => ({

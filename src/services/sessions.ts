@@ -446,6 +446,18 @@ export async function revokeSessionByRefresh(
   return session ? { userId: session.userId, sessionId: session.id } : null;
 }
 
+/**
+ * A signed-out device must not keep showing the member's notifications. The
+ * subscriptions carry no session id, so all go; a browser that is still signed
+ * in registers its own again the next time the app loads.
+ */
+export async function dropPushSubscriptions(
+  userId: string,
+  tx?: Prisma.TransactionClient
+): Promise<void> {
+  await (tx ?? prisma).pushSubscription.deleteMany({ where: { userId } });
+}
+
 export async function revokeAllSessions(
   userId: string,
   tx?: Prisma.TransactionClient
@@ -454,6 +466,7 @@ export async function revokeAllSessions(
     where: { userId, revokedAt: null },
     data: revokedSessionData(),
   });
+  await dropPushSubscriptions(userId, tx);
   return result.count;
 }
 
@@ -499,6 +512,7 @@ export async function revokeOtherSessions(
     },
     data: revokedSessionData(),
   });
+  await dropPushSubscriptions(userId, tx);
   return result.count;
 }
 
@@ -511,5 +525,6 @@ export async function revokeUserSession(
     where: { id: sessionId, userId, revokedAt: null },
     data: revokedSessionData(),
   });
+  if (result.count > 0) await dropPushSubscriptions(userId);
   return result.count > 0;
 }

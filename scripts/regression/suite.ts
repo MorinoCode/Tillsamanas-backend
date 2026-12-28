@@ -121,6 +121,7 @@ export async function runSuite({ baseUrl, io, prisma }: SuiteOptions): Promise<s
         name: `Regression ${label}`,
         age: 29,
         city: 'Stockholm',
+        interests: ['Coffee / Fika'],
         acceptGuidelines: true,
       },
     });

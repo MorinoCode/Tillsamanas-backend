@@ -15,6 +15,7 @@ export const updateProfileSchema = z.object({
   isHosting: z.boolean().optional(),
   emailNotifications: z.boolean().optional(),
   eventReminders: z.boolean().optional(),
+  weeklyDigest: z.boolean().optional(),
   locale: z.enum(['fa', 'sv', 'en']).optional(),
   // Reject javascript:/data:/protocol-relative URLs while allowing local /assets and http(s) URLs.
   avatarUrl: z
@@ -36,7 +37,11 @@ export const hostReviewSchema = z.object({
 
 export const DEFAULT_NEARBY_LIMIT = 60;
 export const MAX_NEARBY_LIMIT = 200;
+export const MAX_NEARBY_OFFSET = 10_000;
 export const MAX_RANDOM_LIMIT = 20;
+export const PREVIEW_LIMIT = 12;
+export const PREVIEW_INTERESTS = 3;
+export const PREVIEW_MIN_AGE = 18;
 export const EARTH_RADIUS_KM = 6371;
 export const KM_PER_DEGREE = 111.32;
 

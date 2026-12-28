@@ -100,6 +100,8 @@ try {
     password,
     name: 'CI Smoke',
     age: 30,
+    city: 'Stockholm',
+    interests: ['Coffee / Fika'],
     acceptGuidelines: true,
     lang: 'en',
   });

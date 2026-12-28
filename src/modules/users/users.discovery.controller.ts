@@ -1,19 +1,45 @@
-import { Response, NextFunction } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest, isSuspended } from '../../middlewares/auth';
+import { isProfileComplete } from '../../services/profileCompleteness';
 import { redactEventText } from '../../services/eventVisibility';
 import {
   DEFAULT_NEARBY_LIMIT,
   EARTH_RADIUS_KM,
   KM_PER_DEGREE,
   MAX_NEARBY_LIMIT,
+  MAX_NEARBY_OFFSET,
   MAX_RANDOM_LIMIT,
+  PREVIEW_INTERESTS,
+  PREVIEW_LIMIT,
+  PREVIEW_MIN_AGE,
   PUBLIC_USER_FIELDS,
   clamp,
   parseJsonArray,
   splitCsv,
 } from './users.shared';
+
+/** Members whom discovery may show at all, whoever is looking. */
+const discoverableWhere = (now: Date): Prisma.UserWhereInput => ({
+  isPrivateMode: false,
+  isDemo: false,
+  deletedAt: null,
+  // An account that has not finished onboarding is not shown to anyone.
+  name: { not: '' },
+  age: { gte: 16 },
+  city: { not: '' },
+  interests: { not: '' },
+  // Throwaway accounts created by the end-to-end suites are real rows, and
+  // the landing page presented them as community members. Seeded members
+  // have no email at all, and `NOT (email LIKE …)` is NULL for them, so
+  // the null case has to be spelled out. Actively suspended accounts are
+  // also excluded from discovery.
+  AND: [
+    { OR: [{ email: null }, { NOT: { email: { endsWith: '@example.test' } } }] },
+    { OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }] },
+  ],
+});
 
 /** Member discovery: nearby search, the random sample and public profiles. */
 export const discoveryMethods = {
@@ -58,7 +84,9 @@ export const discoveryMethods = {
       const limit = Number.isFinite(parsedLimit)
         ? clamp(parsedLimit, 1, MAX_NEARBY_LIMIT)
         : DEFAULT_NEARBY_LIMIT;
-      const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
+      const offset = Number.isFinite(parsedOffset)
+        ? clamp(parsedOffset, 0, MAX_NEARBY_OFFSET)
+        : 0;
 
       if (lat === null || lng === null) {
         return res.status(200).json({
@@ -108,6 +136,7 @@ export const discoveryMethods = {
           AND u."isPrivateMode" = false
           AND u."isDemo" = false
           AND u."deletedAt" IS NULL
+          AND u."name" <> '' AND u."age" >= 16 AND u."interests" <> ''
           AND (u."suspendedAt" IS NULL OR (u."suspendedUntil" IS NOT NULL AND u."suspendedUntil" <= NOW()))
           ${testAccountFilter}
           AND u."latitude" IS NOT NULL
@@ -178,8 +207,42 @@ export const discoveryMethods = {
   },
 
   /**
+   * The member cards a guest sees on the nearby page: a fixed handful of the
+   * newest adults, reduced to what the card prints. No id, full name, age, bio
+   * or distance, and no paging, so the member list cannot be walked.
+   */
+  async getPreview(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const users = await prisma.user.findMany({
+        where: {
+          ...discoverableWhere(new Date()),
+          // Membership starts at 16, and an unstated age is null: neither is public.
+          age: { gte: PREVIEW_MIN_AGE },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: PREVIEW_LIMIT,
+        select: { name: true, avatarUrl: true, city: true, interests: true },
+      });
+
+      // Private mode must take effect on the next request, not after a cache expires.
+      res.set('Cache-Control', 'no-store');
+      return res.status(200).json({
+        success: true,
+        data: users.map((user) => ({
+          name: user.name.trim().split(/\s+/)[0],
+          avatarUrl: user.avatarUrl,
+          city: user.city,
+          interests: splitCsv(user.interests).slice(0, PREVIEW_INTERESTS),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
    * Random member sample for signed-in discovery. Guests are rejected by the
-   * route: profiles are not public content.
+   * route: they only get the reduced cards of getPreview.
    *
    * Counting + a random offset keeps this O(limit) instead of shuffling the
    * whole user table on every visit.
@@ -194,18 +257,7 @@ export const discoveryMethods = {
       const now = new Date();
       const currentUserId = req.user?.id;
       const where: Prisma.UserWhereInput = {
-        isPrivateMode: false,
-        isDemo: false,
-        deletedAt: null,
-        // Throwaway accounts created by the end-to-end suites are real rows, and
-        // the landing page presented them as community members. Seeded members
-        // have no email at all, and `NOT (email LIKE …)` is NULL for them, so
-        // the null case has to be spelled out. Actively suspended accounts are
-        // also excluded from discovery.
-        AND: [
-          { OR: [{ email: null }, { NOT: { email: { endsWith: '@example.test' } } }] },
-          { OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }] },
-        ],
+        ...discoverableWhere(now),
         ...(currentUserId
           ? {
               id: { not: currentUserId },
@@ -247,62 +299,69 @@ export const discoveryMethods = {
     try {
       const { id } = req.params;
       const now = new Date();
-      const user = await prisma.user.findUnique({
-        where: { id },
-        select: {
-          ...PUBLIC_USER_FIELDS,
-          isPrivateMode: true,
-          deletedAt: true,
-          suspendedAt: true,
-          suspendedUntil: true,
-          _count: { select: { eventRsvps: true } },
-          eventRsvps: {
-            take: 1,
-            orderBy: { event: { startsAt: 'asc' } },
-            where: {
-              status: 'APPROVED',
-              event: {
-                hiddenAt: null,
-                cancelledAt: null,
-                joinPolicy: { not: 'INVITE_ONLY' },
-                startsAt: { gt: now },
-                host: {
-                  blocksMade: { none: { blockedId: req.user!.id } },
-                  blocksReceived: { none: { blockerId: req.user!.id } },
+      const [user, blocks] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id },
+          select: {
+            ...PUBLIC_USER_FIELDS,
+            isPrivateMode: true,
+            deletedAt: true,
+            suspendedAt: true,
+            suspendedUntil: true,
+            _count: { select: { eventRsvps: true } },
+            eventRsvps: {
+              take: 1,
+              orderBy: { event: { startsAt: 'asc' } },
+              where: {
+                status: 'APPROVED',
+                event: {
+                  hiddenAt: null,
+                  cancelledAt: null,
+                  joinPolicy: { not: 'INVITE_ONLY' },
+                  startsAt: { gt: now },
+                  host: {
+                    blocksMade: { none: { blockedId: req.user!.id } },
+                    blocksReceived: { none: { blockerId: req.user!.id } },
+                  },
                 },
               },
-            },
-            select: {
-              event: {
-                select: {
-                  id: true,
-                  title: true,
-                  startsAt: true,
-                  city: true,
-                  spotsLeft: true,
-                  privateVenue: true,
-                  privateVenueHistory: true,
-                  cancelledAt: true
+              select: {
+                event: {
+                  select: {
+                    id: true,
+                    title: true,
+                    startsAt: true,
+                    city: true,
+                    spotsLeft: true,
+                    privateVenue: true,
+                    privateVenueHistory: true,
+                    cancelledAt: true
+                  }
                 }
               }
             }
           }
-        }
-      });
+        }),
+        id === req.user!.id
+          ? Promise.resolve([])
+          : prisma.block.findMany({
+              where: {
+                OR: [
+                  { blockerId: req.user!.id, blockedId: id },
+                  { blockerId: id, blockedId: req.user!.id }
+                ]
+              },
+              select: { blockerId: true }
+            })
+      ]);
 
-      if (!user || user.deletedAt || (user.id !== req.user!.id && isSuspended(user))) {
+      if (
+        !user ||
+        user.deletedAt ||
+        (user.id !== req.user!.id && (isSuspended(user) || !isProfileComplete(user)))
+      ) {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
-
-      const blocks = await prisma.block.findMany({
-        where: {
-          OR: [
-            { blockerId: req.user!.id, blockedId: user.id },
-            { blockerId: user.id, blockedId: req.user!.id }
-          ]
-        },
-        select: { blockerId: true }
-      });
 
       // If they blocked the viewer, do not confirm the profile exists—even when
       // the viewer has also blocked them (mutual block). If only the viewer

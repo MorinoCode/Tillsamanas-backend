@@ -344,7 +344,7 @@ describe('confirmEmailChange', () => {
       where: {
         to: { equals: 'old@example.test', mode: 'insensitive' },
         status: { in: ['PENDING', 'SENDING'] },
-        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'invite_received', 'invite_accepted'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'event_rsvp', 'weekly_digest', 'invite_received', 'invite_accepted'] },
       },
     });
     expect(boundary.enqueueEmail).toHaveBeenCalledWith(

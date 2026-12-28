@@ -2,6 +2,7 @@ import { ModerationActionType, ModerationTargetType, Prisma } from '@prisma/clie
 import { prisma } from '../db/prisma';
 import { getSocketIO } from '../modules/chat/chat.gateway';
 import { invalidatePublicCache } from '../middlewares/publicCache';
+import { emitEventChatChanged } from './eventSystemMessages';
 import { redactEventText } from './eventVisibility';
 import { enqueueEmail, kickEmailOutbox } from './emailOutbox';
 import { suspensionEmail } from './emailTemplates';
@@ -43,6 +44,8 @@ async function emitEventVisibility(eventId: string, kind: 'EVENT_HIDDEN' | 'EVEN
   io.to('members').emit('event_changed', { eventId, kind });
 }
 
+export type HiddenMessage = { id: string; conversationId?: string; eventId?: string };
+
 export async function hideMessageInTransaction(
   tx: Prisma.TransactionClient,
   input: {
@@ -50,17 +53,28 @@ export async function hideMessageInTransaction(
     messageId: string;
     reason?: string | null;
   }
-): Promise<{ id: string; conversationId: string } | null> {
-  const fresh = await tx.message.findUnique({
+): Promise<HiddenMessage | null> {
+  const privateMessage = await tx.message.findUnique({
     where: { id: input.messageId },
     select: { id: true, hiddenAt: true, conversationId: true },
   });
+  // A MESSAGE target is either a private message or an event chat message or
+  // comment. Ids are UUIDs, so one id never matches both tables.
+  const eventMessage = privateMessage
+    ? null
+    : await tx.eventChatMessage.findUnique({
+        where: { id: input.messageId },
+        select: { id: true, hiddenAt: true, eventId: true },
+      });
+  const fresh = privateMessage ?? eventMessage;
   if (!fresh) return null;
   if (!fresh.hiddenAt) {
-    await tx.message.update({
+    const hidden = {
       where: { id: fresh.id },
       data: { hiddenAt: new Date(), hiddenReason: input.reason?.trim() || null },
-    });
+    };
+    if (privateMessage) await tx.message.update(hidden);
+    else await tx.eventChatMessage.update(hidden);
   }
   // The audit row is part of the same decision; a hide must never commit
   // without the moderator who made it.
@@ -77,7 +91,11 @@ export async function hideMessageInTransaction(
   return fresh;
 }
 
-export function emitMessageHidden(message: { id: string; conversationId: string }): void {
+export function emitMessageHidden(message: HiddenMessage): void {
+  if (message.eventId) {
+    emitEventChatChanged(message.eventId);
+    return;
+  }
   getSocketIO()?.to(`conv_${message.conversationId}`).emit('message_hidden', {
     messageId: message.id,
     conversationId: message.conversationId,
@@ -97,15 +115,24 @@ export async function hideMessage(input: {
 
 export async function restoreMessage(input: { moderatorId: string; messageId: string }) {
   const message = await prisma.$transaction(async (tx) => {
-    const fresh = await tx.message.findUnique({
+    const privateMessage = await tx.message.findUnique({
       where: { id: input.messageId },
       select: { id: true, conversationId: true },
     });
+    const eventMessage = privateMessage
+      ? null
+      : await tx.eventChatMessage.findUnique({
+          where: { id: input.messageId },
+          select: { id: true, eventId: true },
+        });
+    const fresh: HiddenMessage | null = privateMessage ?? eventMessage;
     if (!fresh) return null;
-    await tx.message.update({
+    const restored = {
       where: { id: fresh.id },
       data: { hiddenAt: null, hiddenReason: null },
-    });
+    };
+    if (privateMessage) await tx.message.update(restored);
+    else await tx.eventChatMessage.update(restored);
     await recordModerationAction(
       {
         moderatorId: input.moderatorId,
@@ -118,6 +145,10 @@ export async function restoreMessage(input: { moderatorId: string; messageId: st
     return fresh;
   });
   if (!message) return null;
+  if (message.eventId) {
+    emitEventChatChanged(message.eventId);
+    return { id: message.id };
+  }
   getSocketIO()?.to(`conv_${message.conversationId}`).emit('message_restored', {
     messageId: message.id,
     conversationId: message.conversationId,
@@ -212,6 +243,8 @@ export async function hideEventInTransaction(
         { dedupeKey: { startsWith: `event-reminder:${event.id}:` } },
         { dedupeKey: { startsWith: `event_updated:${event.id}:` } },
         { dedupeKey: { startsWith: `event_cancelled:${event.id}:` } },
+        { dedupeKey: { startsWith: `event-rsvp:${event.id}:` } },
+        { kind: 'weekly_digest', text: { contains: event.id } },
         { dedupeKey: { startsWith: `invite-received:${event.id}:` } },
         { dedupeKey: { startsWith: `invite-accepted:${event.id}:` } },
       ],
@@ -335,6 +368,7 @@ export async function suspendUserInTransaction(
     where: { userId: user.id, revokedAt: null },
     data: revokedSessionData(),
   });
+  await tx.pushSubscription.deleteMany({ where: { userId: user.id } });
   await tx.user.update({
     where: { id: user.id },
     data: {

@@ -18,7 +18,8 @@ describe('attendance history', () => {
 
   it('appends a fact with and without a lead time', async () => {
     const create = vi.fn().mockResolvedValue({});
-    const tx = { attendanceRecord: { create } } as any;
+    const eventChatMessage = { deleteMany: vi.fn(), create: vi.fn() };
+    const tx = { attendanceRecord: { create }, eventChatMessage } as any;
 
     await recordAttendance(tx, {
       eventId: 'e1',
@@ -51,6 +52,13 @@ describe('attendance history', () => {
         actor: 'HOST',
         leadMinutes: null,
       },
+    });
+    // Only the join is announced in the event chat, and only once per guest.
+    expect(eventChatMessage.deleteMany).toHaveBeenCalledTimes(1);
+    expect(eventChatMessage.create).toHaveBeenCalledTimes(1);
+    expect(eventChatMessage.create.mock.calls[0][0].data).toMatchObject({
+      senderId: 'u2',
+      systemType: 'GUEST_JOINED',
     });
   });
 

@@ -69,6 +69,22 @@ describe('auth', () => {
     );
   });
 
+  it('registers with email and password alone and leaves name and age for onboarding', async () => {
+    prismaMock.user.findFirst.mockResolvedValue(null);
+    prismaMock.user.create.mockResolvedValue(user({ name: '', age: null, city: '', interests: '' }));
+    const { name: _name, age: _age, ...body } = registrationBody() as Record<string, unknown>;
+    const res = await request(app).post('/api/v1/auth/register').send(body);
+    expect(res.status).toBe(201);
+    expect(prismaMock.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ name: '', age: null }),
+    });
+
+    const minor = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ ...body, age: 15 });
+    expect(minor.status).toBe(400);
+  });
+
   it('records or rejects a guidelines version', async () => {
     const token = loginAs();
     const anonymous = await request(app)

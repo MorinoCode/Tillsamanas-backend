@@ -17,6 +17,8 @@ import { webhookRoutes } from './modules/webhooks/webhooks.routes';
 import { emailRoutes } from './modules/email/email.routes';
 import { moderationRoutes } from './modules/moderation/moderation.routes';
 import { appealRoutes } from './modules/appeals/appeals.routes';
+import { homeCardRoutes } from './modules/homeCards/homeCards.routes';
+import { homeMemberRoutes } from './modules/homeMembers/homeMembers.routes';
 import { uploadRoutes } from './modules/uploads/uploads.routes';
 import { UploadsController } from './modules/uploads/uploads.controller';
 import { errorHandler } from './middlewares/error';
@@ -141,6 +143,9 @@ export function createApp() {
   app.use('/api/v1', apiLimiter);
   app.use('/api/v1/events', publicCache(15_000, 15));
   app.use('/api/v1/users/random', publicCache(30_000, 30));
+
+  app.use('/api/v1/home-cards', publicCache(15_000, 15), homeCardRoutes);
+  app.use('/api/v1/home-members', publicCache(15_000, 15), homeMemberRoutes);
 
   app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1/users', userRoutes);

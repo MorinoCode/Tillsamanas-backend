@@ -4,6 +4,8 @@ import { authPaths } from './swagger.paths.auth';
 import { chatPaths } from './swagger.paths.chat';
 import { emailPaths } from './swagger.paths.email';
 import { eventsPaths } from './swagger.paths.events';
+import { homeCardsPaths } from './swagger.paths.homeCards';
+import { homeMembersPaths } from './swagger.paths.homeMembers';
 import { invitesPaths } from './swagger.paths.invites';
 import { metaPaths } from './swagger.paths.meta';
 import { moderationPaths } from './swagger.paths.moderation';
@@ -44,6 +46,8 @@ export const swaggerDocument = {
     { name: 'Invites', description: 'Event and plan invitations.' },
     { name: 'Chat', description: 'Accepted-invitation direct messages.' },
     { name: 'Email', description: 'Capability-token email preference pages.' },
+    { name: 'HomeCards', description: 'Editorial cards of the home page carousel.' },
+    { name: 'HomeMembers', description: 'Editorial member cards of the home page.' },
     { name: 'Meta', description: 'Public reference data.' },
     { name: 'Notifications', description: 'In-app notification inbox.' },
     { name: 'Reports', description: 'Member safety reports.' },
@@ -59,6 +63,8 @@ export const swaggerDocument = {
       ...chatPaths,
       ...emailPaths,
       ...eventsPaths,
+      ...homeCardsPaths,
+      ...homeMembersPaths,
       ...invitesPaths,
       ...metaPaths,
       ...moderationPaths,

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { app, bcryptMock, config } from './support/context';
 import { prismaMock } from './support/prisma';
-import { NOW, user, event } from './support/fixtures';
+import { NOW, user, event, session } from './support/fixtures';
 import { authHeader, loginAs } from './support/http';
 import { sendMail } from '../../src/services/mailer';
 import { accountDeletedEmail } from '../../src/services/emailTemplates';
@@ -193,6 +193,43 @@ describe('users', () => {
     expect(res.body.data).toHaveLength(2);
   });
 
+  it('gives a guest only the printed card fields of public adult members', async () => {
+    prismaMock.user.findMany.mockResolvedValueOnce([
+      {
+        ...user({ id: 'u2', email: 'sara@mail.se' }),
+        name: ' Sara Ahmadi ',
+        avatarUrl: '/s.png',
+        city: 'Uppsala',
+        interests: 'a, b,c,d',
+        latitude: 59.8,
+      },
+    ]);
+    const res = await request(app).get('/api/v1/users/preview?limit=500');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body.data).toEqual([
+      { name: 'Sara', avatarUrl: '/s.png', city: 'Uppsala', interests: ['a', 'b', 'c'] },
+    ]);
+
+    const query = prismaMock.user.findMany.mock.calls.at(-1)![0];
+    expect(query.take).toBe(12);
+    expect(query.select).toEqual({ name: true, avatarUrl: true, city: true, interests: true });
+    expect(query.where).toMatchObject({
+      isPrivateMode: false,
+      isDemo: false,
+      deletedAt: null,
+      age: { gte: 18 },
+      name: { not: '' },
+      city: { not: '' },
+      interests: { not: '' },
+    });
+    expect(JSON.stringify(query.where.AND)).toContain('@example.test');
+    expect(JSON.stringify(query.where.AND)).toContain('suspendedUntil');
+
+    prismaMock.user.findMany.mockRejectedValueOnce(new Error('preview down'));
+    expect((await request(app).get('/api/v1/users/preview')).status).toBe(500);
+  });
+
   it('samples random members and handles an empty table', async () => {
     const token = loginAs();
     prismaMock.user.count.mockResolvedValueOnce(0);
@@ -238,6 +275,32 @@ describe('users', () => {
     );
     prismaMock.block.findMany.mockResolvedValueOnce([{ blockerId: 'u2' }]);
     expect((await request(app).get('/api/v1/users/u2').set(authHeader(token))).status).toBe(404);
+  });
+
+  it('shows no member who has not finished onboarding and lets them finish it', async () => {
+    const token = loginAs();
+    prismaMock.user.findUnique.mockResolvedValueOnce(
+      user({ id: 'u2', age: null, isPrivateMode: false, eventRsvps: [], _count: { eventRsvps: 0 } })
+    );
+    prismaMock.block.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/api/v1/users/u2').set(authHeader(token))).status).toBe(404);
+
+    prismaMock.session.findUnique.mockResolvedValue(
+      session({
+        user: {
+          deletedAt: null, suspendedAt: null, suspendedUntil: null,
+          name: '', age: null, city: '', interests: '',
+        },
+      })
+    );
+    const nearby = await request(app).get('/api/v1/users/nearby').set(authHeader(token));
+    expect(nearby.status).toBe(403);
+    expect(nearby.body.code).toBe('ONBOARDING_REQUIRED');
+    const tooYoung = await request(app)
+      .put('/api/v1/users/me')
+      .set(authHeader(token))
+      .send({ name: 'Sara', age: 15 });
+    expect(tooYoung.status).toBe(400);
   });
 
   it('returns a public profile with the latest coming event and block state', async () => {
@@ -703,7 +766,7 @@ describe('users', () => {
     expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
       where: {
         status: { in: ['PENDING', 'SENDING'] },
-        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'event_rsvp', 'weekly_digest'] },
         OR: [
           { userId: 'u2' },
           { to: { equals: 'u2@example.test', mode: 'insensitive' } },
@@ -752,7 +815,7 @@ describe('users', () => {
     expect(prismaMock.emailOutbox.deleteMany).toHaveBeenCalledWith({
       where: {
         status: { in: ['PENDING', 'SENDING'] },
-        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled'] },
+        kind: { in: ['event_reminder', 'event_updated', 'event_cancelled', 'event_rsvp', 'weekly_digest'] },
         OR: [{ userId: 'u2' }],
       },
     });

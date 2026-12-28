@@ -7,6 +7,7 @@ import {
   finishEventHidden,
   finishSuspension,
   hideEventInTransaction,
+  type HiddenMessage,
   hideMessageInTransaction,
   recordModerationAction,
   suspendUserInTransaction,
@@ -233,7 +234,7 @@ export const reportMethods = {
         | { transitioned: false }
         | {
             transitioned: true;
-            hiddenMessage: { id: string; conversationId: string } | null;
+            hiddenMessage: HiddenMessage | null;
             hiddenEventId: string | null;
             suspended: SuspendedUser | null;
           };
@@ -250,7 +251,7 @@ export const reportMethods = {
         });
         if (changed.count === 0) return { transitioned: false };
 
-        let hiddenMessage: { id: string; conversationId: string } | null = null;
+        let hiddenMessage: HiddenMessage | null = null;
         let hiddenEventId: string | null = null;
         if (body.hideTarget) {
           if (existing.targetType === 'MESSAGE') {

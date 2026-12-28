@@ -3,9 +3,12 @@ import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { invalidatePublicCache } from '../../middlewares/publicCache';
 import { emitNotificationFrame } from '../../services/notificationFrames';
+import { deliverRsvpNotice } from '../../services/rsvpNotices';
 import { getSocketIO } from '../chat/chat.gateway';
 import { attendeeDecisionSchema, MAX_DECISION_REASON } from './events.schemas';
 import { recordAttendance } from '../../services/attendanceHistory';
+import { emitEventChatChanged } from '../../services/eventSystemMessages';
+import { notifyWaitlistPromotion, promoteNextWaitlisted } from './events.waitlist';
 
 async function decideAttendee(
   req: AuthenticatedRequest,
@@ -176,6 +179,8 @@ async function decideAttendee(
       eventId: event.id,
       kind: approve ? 'EVENT_RSVP_APPROVED' : 'EVENT_RSVP_REJECTED',
     });
+    if (approve) emitEventChatChanged(event.id);
+    await deliverRsvpNotice(attendee.userId, result.notice);
     await invalidatePublicCache();
 
     return res.status(200).json({
@@ -195,6 +200,104 @@ export const attendeeHandlers = {
 
   async declineAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     return decideAttendee(req, res, next, false);
+  },
+
+  /**
+   * POST /api/v1/events/:id/attendees/:userId/remove
+   * Takes an approved guest out. The row becomes REJECTED, so the guest loses
+   * the private address and the chat and cannot simply join again.
+   */
+  async removeAttendee(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      const parsed = attendeeDecisionSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          success: false,
+          message: `Decision reason must be at most ${MAX_DECISION_REASON} characters`,
+        });
+      }
+      const reason = parsed.data.reason?.trim() || null;
+      const hostId = req.user!.id;
+      const { id, userId } = req.params;
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
+        const event = await tx.event.findUnique({
+          where: { id },
+          select: {
+            title: true,
+            hostId: true,
+            startsAt: true,
+            endsAt: true,
+            cancelledAt: true,
+            hiddenAt: true,
+            spotsLeft: true,
+            joinPolicy: true,
+          },
+        });
+        if (!event || event.hiddenAt) return 'missing' as const;
+        if (event.hostId !== hostId) return 'forbidden' as const;
+        if (event.cancelledAt || (event.endsAt ?? event.startsAt).getTime() <= Date.now()) {
+          return 'closed' as const;
+        }
+        if (userId === hostId) return 'not_guest' as const;
+        const removed = await tx.eventAttendee.updateMany({
+          where: { eventId: id, userId, status: 'APPROVED' },
+          data: {
+            status: 'REJECTED',
+            decidedAt: new Date(),
+            decisionReason: reason,
+            checkedInAt: null,
+            checkedInBy: null,
+          },
+        });
+        if (removed.count === 0) return 'not_guest' as const;
+        await recordAttendance(tx, {
+          eventId: id,
+          userId,
+          kind: 'CANCELLED',
+          actor: 'HOST',
+          leadMinutes: Math.max(0, Math.round((event.startsAt.getTime() - Date.now()) / 60_000)),
+        });
+        const notice = await tx.notification.create({
+          data: {
+            userId,
+            type: 'EVENT_GUEST_REMOVED',
+            data: JSON.stringify({ eventId: id, eventTitle: event.title, reason }),
+          },
+          select: { id: true, type: true, data: true, createdAt: true },
+        });
+        const promoted =
+          event.spotsLeft != null
+            ? await promoteNextWaitlisted(tx, id, event.title, {
+                hostId,
+                joinPolicy: event.joinPolicy,
+              })
+            : null;
+        return { notice, promoted };
+      });
+      if (result === 'missing') {
+        return res.status(404).json({ success: false, message: 'Event not found' });
+      }
+      if (result === 'forbidden') {
+        return res.status(403).json({ success: false, message: 'Only the host can remove guests' });
+      }
+      if (result === 'closed') {
+        return res.status(409).json({ success: false, message: 'This event is cancelled or has ended' });
+      }
+      if (result === 'not_guest') {
+        return res.status(404).json({ success: false, message: 'Approved attendee not found' });
+      }
+
+      const io = getSocketIO();
+      io?.in(userId).socketsLeave(`event_chat_${id}`);
+      emitNotificationFrame(io, userId, 'event_notification', result.notice);
+      io?.to(userId).emit('event_changed', { eventId: id, kind: 'EVENT_GUEST_REMOVED' });
+      await notifyWaitlistPromotion(result.promoted, id);
+      await invalidatePublicCache();
+      return res.status(200).json({ success: true, data: { userId, status: 'REJECTED', reason } });
+    } catch (err) {
+      next(err);
+    }
   },
 
   /** POST /api/v1/events/:id/attendees/:userId/checkin */

@@ -29,6 +29,23 @@ describe('events', () => {
     expect(res.body.data[0].attendeeCount).toBe(2);
   });
 
+  it('filters by day window and free entry, and ignores the window in the archive', async () => {
+    prismaMock.event.findMany.mockResolvedValue([]);
+    const filters = () => prismaMock.event.findMany.mock.calls.at(-1)![0].where.AND;
+    await request(app).get('/api/v1/events?when=today&free=1');
+    expect(filters()).toEqual(
+      expect.arrayContaining([
+        { startsAt: { lt: expect.any(Date) } },
+        { OR: [{ startsAt: { gte: expect.any(Date) } }, { endsAt: { gt: expect.any(Date) } }] },
+        { OR: [{ isFree: true }, { priceSEK: 0 }] },
+      ])
+    );
+    await request(app).get('/api/v1/events?when=today&scope=past');
+    expect(JSON.stringify(filters())).not.toContain('"startsAt":{"gte"');
+    await request(app).get('/api/v1/events?when=someday');
+    expect(filters()).toHaveLength(2);
+  });
+
   it('pages with a keyset cursor, tie-breaks on id and clamps the limit', async () => {
     const starts = new Date('2027-01-10T12:00:00.000Z');
     prismaMock.event.findMany.mockResolvedValueOnce([

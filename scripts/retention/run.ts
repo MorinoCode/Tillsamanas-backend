@@ -55,8 +55,9 @@ const EXPECTED: Record<RetentionClass, number> = {
   unreadNotifications: 1,
   sentEmail: 2,
   failedEmail: 1,
+  deletedEventMessages: 1,
 };
-const EXPECTED_TOTAL = 9;
+const EXPECTED_TOTAL = 10;
 const TEST_DB_PREFIX = 'tillsamanas_retention';
 const RUN_ID = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 const EMAIL_PREFIX = `retention.${RUN_ID}`;
@@ -342,6 +343,28 @@ async function main(): Promise<void> {
     await addNotification('read-recent-created-old', {
       createdAt: new Date(unreadCutoff.getTime() - 1000),
       readAt: new Date(now - 1000),
+    });
+
+    const event = await prisma.event.create({
+      data: {
+        title: 'Retention Test',
+        category: 'FIKA',
+        city: 'Stockholm',
+        venue: 'Test',
+        startsAt: new Date(now),
+        priceSEK: 0,
+        imageUrl: '',
+        description: '',
+        hostId: userId,
+      },
+    });
+    const messageCutoff = cutoff(30);
+    await prisma.eventChatMessage.createMany({
+      data: [
+        { text: 'deleted-old', deletedAt: new Date(messageCutoff.getTime() - 1000) },
+        { text: 'deleted-exact', deletedAt: messageCutoff },
+        { text: 'kept', createdAt: new Date(messageCutoff.getTime() - DAY_MS) },
+      ].map((row) => ({ ...row, eventId: event.id, senderId: userId })),
     });
 
     const addOutbox = async (
@@ -651,6 +674,17 @@ async function main(): Promise<void> {
       'email outbox'
     );
 
+    const messages = await prisma.eventChatMessage.findMany({
+      where: { senderId: userId },
+      select: { text: true },
+      orderBy: { text: 'asc' },
+    });
+    assert.deepStrictEqual(
+      messages.map((message) => message.text),
+      ['', 'deleted-exact', 'kept'],
+      'only event messages deleted past the window lose their text'
+    );
+
     const afterReal = await snapshotCounts();
     pass(afterReal.complaints === 2, 'EmailComplaint rows were not touched by retention');
     pass(afterReal.report === 1, 'Report evidence was not touched by retention');
@@ -948,6 +982,7 @@ async function main(): Promise<void> {
       if (moderatorId) {
         await prisma.moderator.deleteMany({ where: { id: moderatorId } }).catch(() => undefined);
       }
+      await prisma.event.deleteMany({ where: { hostId: testUserId } }).catch(() => undefined);
       await prisma.user.deleteMany({ where: { id: testUserId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
