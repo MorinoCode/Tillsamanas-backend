@@ -65,9 +65,10 @@ export function resetPrisma(): void {
   ]);
   executeRaw.mockReset();
   executeRaw.mockResolvedValue(1);
-  // Attendance history is an optional side read on the detail path; tests that
-  // assert it override these with their own rows.
+  // Attendance history and viewer block lists are optional side reads; tests
+  // that assert them override these with their own rows.
   prismaMock.attendanceRecord.groupBy.mockResolvedValue([]);
   prismaMock.attendanceRecord.findMany.mockResolvedValue([]);
   prismaMock.notification.findMany.mockResolvedValue([]);
+  prismaMock.block.findMany.mockResolvedValue([]);
 }

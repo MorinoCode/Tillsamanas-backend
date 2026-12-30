@@ -25,29 +25,50 @@ export async function promoteNextWaitlisted(
   notice: { id: string; type: string; data: string; createdAt: Date };
 } | null> {
   if (options.joinPolicy && options.joinPolicy !== 'OPEN') return null;
-  if (typeof tx?.eventAttendee?.findFirst !== 'function') return null;
+  if (
+    typeof tx?.eventAttendee?.findMany !== 'function' &&
+    typeof tx?.eventAttendee?.findFirst !== 'function'
+  ) {
+    return null;
+  }
   const now = new Date();
-  const nextInLine = await tx.eventAttendee.findFirst({
-    where: {
-      eventId,
-      status: 'WAITLISTED',
-      user: {
-        deletedAt: null,
-        OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }],
-        ...(options.hostId
-          ? {
-              blocksMade: { none: { blockedId: options.hostId } },
-              blocksReceived: { none: { blockerId: options.hostId } },
-            }
-          : {}),
-      },
+  const waitlistedWhere = {
+    eventId,
+    status: 'WAITLISTED',
+    user: {
+      deletedAt: null,
+      OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }],
+      ...(options.hostId
+        ? {
+            blocksMade: { none: { blockedId: options.hostId } },
+            blocksReceived: { none: { blockerId: options.hostId } },
+          }
+        : {}),
     },
-    orderBy: { joinedAt: 'asc' },
-    select: { userId: true },
-  });
-  if (!nextInLine) return null;
+  };
 
-  // Guard against promoting someone who has a block with any currently approved guest.
+  // Load up to 25 ordered candidates so one blocked member at the front of the
+  // queue can never freeze waitlist promotion for everyone behind them.
+  let candidates: Array<{ userId: string }>;
+  if (typeof tx.eventAttendee.findMany === 'function') {
+    const rows = await tx.eventAttendee.findMany({
+      where: waitlistedWhere,
+      orderBy: { joinedAt: 'asc' },
+      take: 25,
+      select: { userId: true },
+    });
+    candidates = Array.isArray(rows) ? rows : [];
+  } else {
+    const first = await tx.eventAttendee.findFirst({
+      where: waitlistedWhere,
+      orderBy: { joinedAt: 'asc' },
+      select: { userId: true },
+    });
+    candidates = first ? [first] : [];
+  }
+  if (candidates.length === 0) return null;
+
+  let nextInLine: { userId: string } | null = null;
   if (typeof tx?.block?.findFirst === 'function' && typeof tx?.eventAttendee?.findMany === 'function') {
     const approvedRows: Array<{ userId: string }> =
       (await tx.eventAttendee.findMany({
@@ -55,19 +76,26 @@ export async function promoteNextWaitlisted(
         select: { userId: true },
       })) ?? [];
     const approvedIds = approvedRows.map((r) => r.userId);
-    if (approvedIds.length > 0) {
-      const conflict = await tx.block.findFirst({
-        where: {
-          OR: [
-            { blockerId: nextInLine.userId, blockedId: { in: approvedIds } },
-            { blockerId: { in: approvedIds }, blockedId: nextInLine.userId },
-          ],
-        },
-        select: { id: true },
-      });
-      if (conflict) return null;
+    for (const candidate of candidates) {
+      if (approvedIds.length > 0) {
+        const conflict = await tx.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: candidate.userId, blockedId: { in: approvedIds } },
+              { blockerId: { in: approvedIds }, blockedId: candidate.userId },
+            ],
+          },
+          select: { id: true },
+        });
+        if (conflict) continue;
+      }
+      nextInLine = candidate;
+      break;
     }
+  } else {
+    nextInLine = candidates[0];
   }
+  if (!nextInLine) return null;
 
   await tx.eventAttendee.update({
     where: { eventId_userId: { eventId, userId: nextInLine.userId } },
@@ -208,31 +236,41 @@ export const waitlistHandlers = {
         });
       }
 
-      const approvedCount = await prisma.eventAttendee.count({
-        where: { eventId: id, status: 'APPROVED' },
-      });
-      if (approvedCount < event.spotsLeft) {
+      // Re-verify blocks, capacity and existing status atomically under the
+      // per-event advisory lock so a concurrent block or spot opening cannot race.
+      const runLocked = async (tx: any) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${id})::bigint)::text AS locked`;
+        const approvedCount = await tx.eventAttendee.count({
+          where: { eventId: id, status: 'APPROVED' },
+        });
+        if (approvedCount < event.spotsLeft!) {
+          return { kind: 'not_full' as const };
+        }
+        try {
+          await tx.eventAttendee.create({
+            data: { eventId: id, userId, status: 'WAITLISTED' },
+          });
+        } catch (err: any) {
+          if (err?.code !== 'P2002') throw err;
+        }
+        const waitlistCount = await tx.eventAttendee.count({
+          where: { eventId: id, status: 'WAITLISTED' },
+        });
+        return { kind: 'waitlisted' as const, waitlistCount };
+      };
+      const outcome = await prisma.$transaction(runLocked);
+
+      if (outcome.kind === 'not_full') {
         return res.status(409).json({
           success: false,
           code: 'EVENT_NOT_FULL',
           message: 'This event still has open spots; join directly instead.',
         });
       }
-
-      try {
-        await prisma.eventAttendee.create({
-          data: { eventId: id, userId, status: 'WAITLISTED' },
-        });
-      } catch (err: any) {
-        if (err?.code !== 'P2002') throw err;
-      }
-      const waitlistCount = await prisma.eventAttendee.count({
-        where: { eventId: id, status: 'WAITLISTED' },
-      });
       await invalidatePublicCache();
       return res.status(201).json({
         success: true,
-        data: { eventId: id, rsvpStatus: 'WAITLISTED', waitlistCount },
+        data: { eventId: id, rsvpStatus: 'WAITLISTED', waitlistCount: outcome.waitlistCount },
       });
     } catch (err) {
       next(err);

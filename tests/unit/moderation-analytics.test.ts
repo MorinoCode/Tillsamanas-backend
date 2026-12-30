@@ -74,7 +74,7 @@ describe('moderation analytics endpoint', () => {
     ]);
 
     const res = makeRes();
-    await analyticsMethods.analytics({} as any, res, vi.fn());
+    await analyticsMethods.analytics({ query: { refresh: '1' } } as any, res, vi.fn());
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['cache-control']).toBe('private, no-store');

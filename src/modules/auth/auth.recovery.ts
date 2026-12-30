@@ -7,6 +7,7 @@ import { recordSecurityEvent } from '../../services/securityAudit';
 import { consumeAuthToken, hashAuthToken } from '../../services/authTokens';
 import type { AuthenticatedRequest } from '../../middlewares/auth';
 import { clearRefreshCookie } from '../../services/refreshCookie';
+import { invalidateUserSessionsCache } from '../../services/sessionCache';
 import {
   SALT_ROUNDS,
   changePasswordSchema,
@@ -93,7 +94,7 @@ export const recoveryHandlers = {
         if (claimed.count === 0) return false;
         await tx.user.update({
           where: { id: userId },
-          data: { password: passwordHash },
+          data: { password: passwordHash, calendarTokenVersion: { increment: 1 } },
         });
         await tx.session.updateMany({
           where: { userId, revokedAt: null },
@@ -110,6 +111,7 @@ export const recoveryHandlers = {
         });
       }
 
+      await invalidateUserSessionsCache(userId);
       // Every session was revoked; close their live sockets so nothing keeps
       // streaming private room events to the reset account's old devices.
       await closeSessionSockets(userId, {});
@@ -220,7 +222,10 @@ export const recoveryHandlers = {
         // A reset or another rotation that committed after this request
         // verified the old password must win over this stale change.
         if (locked[0].password !== user.password) return 'stale' as const;
-        await tx.user.update({ where: { id: user.id }, data: { password: passwordHash } });
+        await tx.user.update({
+          where: { id: user.id },
+          data: { password: passwordHash, calendarTokenVersion: { increment: 1 } },
+        });
         const result = await tx.session.updateMany({
           where: {
             userId: user.id,
@@ -251,6 +256,7 @@ export const recoveryHandlers = {
         });
       }
 
+      await invalidateUserSessionsCache(user.id);
       // Other sessions were revoked in the transaction; close their sockets
       // while keeping the caller's own socket connected.
       await closeSessionSockets(user.id, { keepSessionId });

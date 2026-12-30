@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import fs from 'fs/promises';
 import path from 'path';
 import { AuthenticatedRequest } from '../../middlewares/auth';
+import { isHostEligible, loadHost } from '../events/events.shared';
 import {
   MAX_UPLOAD_BYTES,
   detectImageMime,
@@ -70,6 +71,19 @@ export const UploadsController = {
         code: 'INVALID_UPLOAD_KIND',
         message: 'Upload kind must be avatar or event.',
       });
+    }
+
+    // Event cover uploads are restricted to accounts eligible to host events,
+    // preventing freshly-created unverified accounts from filling server disk.
+    if (rawKind === 'event' && req.user?.id) {
+      const host = await loadHost(req.user.id);
+      if (!isHostEligible(host)) {
+        return res.status(403).json({
+          success: false,
+          code: 'HOST_REQUIRED',
+          message: 'Verify your account before uploading event images.',
+        });
+      }
     }
 
     return storeUploadedImage(req, res, rawKind);

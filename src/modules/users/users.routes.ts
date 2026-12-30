@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { UsersController } from './users.controller';
 import { AccountSecurityController } from './accountSecurity.controller';
 import { requireAccount, requireAuth } from '../../middlewares/auth';
-import { messageLimiter, securityLimiter } from '../../middlewares/rateLimit';
+import { messageLimiter, nearbyLimiter, securityLimiter } from '../../middlewares/rateLimit';
 
 const router = Router();
 
@@ -33,7 +33,7 @@ router.post(
 );
 router.post('/me/host-review', requireAuth as any, securityLimiter, UsersController.requestHostReview as any);
 router.delete('/me', requireAccount as any, securityLimiter, UsersController.deleteMe as any);
-router.get('/nearby', requireAuth as any, UsersController.getNearby as any);
+router.get('/nearby', requireAuth as any, nearbyLimiter, UsersController.getNearby as any);
 router.get('/me/blocks', requireAuth as any, UsersController.listBlocks as any);
 router.get('/me/following', requireAuth as any, UsersController.listFollowing as any);
 router.post('/:id/block', requireAuth as any, messageLimiter, UsersController.blockUser as any);

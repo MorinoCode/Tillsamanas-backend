@@ -35,15 +35,13 @@ export const hostReviewSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
-export const DEFAULT_NEARBY_LIMIT = 60;
+export const DEFAULT_NEARBY_LIMIT = 24;
 export const MAX_NEARBY_LIMIT = 200;
 export const MAX_NEARBY_OFFSET = 10_000;
 export const MAX_RANDOM_LIMIT = 20;
 export const PREVIEW_LIMIT = 12;
 export const PREVIEW_INTERESTS = 3;
 export const PREVIEW_MIN_AGE = 18;
-export const EARTH_RADIUS_KM = 6371;
-export const KM_PER_DEGREE = 111.32;
 
 export const PUBLIC_USER_FIELDS = {
   id: true,

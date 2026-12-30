@@ -124,3 +124,23 @@ export async function saveUploadedImage(
     sizeBytes: processed.buffer.length,
   };
 }
+
+const LOCAL_UPLOAD_PATH_PATTERN =
+  /\/uploads\/(avatar|event)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp)$/i;
+
+/**
+ * Deletes a locally stored uploaded avatar/event image if `url` points to one.
+ * Used during GDPR account erasure so deleted members' photos do not linger.
+ */
+export async function deleteLocalUploadByUrl(url: string | null | undefined): Promise<void> {
+  if (!url) return;
+  const match = LOCAL_UPLOAD_PATH_PATTERN.exec(url.trim());
+  if (!match) return;
+  const [, kind, filename] = match;
+  const filePath = path.join(getUploadRootDir(), kind, filename);
+  try {
+    await fs.unlink(filePath);
+  } catch {
+    // Missing or already-deleted file is safe to ignore.
+  }
+}

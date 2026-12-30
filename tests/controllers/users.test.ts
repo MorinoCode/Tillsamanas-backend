@@ -138,59 +138,87 @@ describe('users', () => {
     expect(res.body.data).toEqual([]);
   });
 
-  it('returns a nearby page with rounded distance and a hasMore flag', async () => {
+  it('returns a nearby page with rounded distance, cursor, and a hasMore flag', async () => {
     const token = loginAs();
     prismaMock.user.findUnique.mockResolvedValue({
-      latitude: 59.33,
-      longitude: 18.06,
+      latitude: 59.3293,
+      longitude: 18.0686,
       email: 'u1@example.test',
     });
-    prismaMock.$queryRaw.mockResolvedValue([
-      { id: 'u2', distanceKm: 1.234 },
-      { id: 'u3', distanceKm: 2 },
-      { id: 'missing', distanceKm: 3 },
-    ]);
+    prismaMock.block.findMany.mockResolvedValue([]);
     prismaMock.user.findMany.mockResolvedValue([
+      {
+        id: 'u1',
+        name: 'Self',
+        age: 30,
+        isVerified: true,
+        avatarUrl: '/s.png',
+        photos: '[]',
+        city: 'Stockholm',
+        languages: '',
+        bio: '',
+        interests: 'fika',
+        isHosting: false,
+        updatedAt: new Date('2026-12-29T12:00:00Z'),
+      },
       {
         id: 'u2',
         name: 'Two',
         age: 29,
         isVerified: true,
-        avatarUrl: null,
+        avatarUrl: '/a.png',
         photos: '[]',
         city: 'Stockholm',
         languages: '',
         bio: '',
-        interests: '',
+        interests: 'fika',
         isHosting: false,
-        _count: { eventRsvps: 1 },
+        updatedAt: new Date('2026-12-29T11:00:00Z'),
       },
       {
         id: 'u3',
         name: 'Three',
         age: 28,
         isVerified: false,
-        avatarUrl: null,
+        avatarUrl: '/b.png',
         photos: '[]',
         city: 'Stockholm',
         languages: '',
         bio: '',
-        interests: '',
+        interests: 'fika',
         isHosting: false,
-        _count: { eventRsvps: 0 },
+        updatedAt: new Date('2026-12-29T10:00:00Z'),
       },
+      {
+        id: 'u4',
+        name: 'Four',
+        age: 27,
+        isVerified: false,
+        avatarUrl: '/c.png',
+        photos: '[]',
+        city: 'Stockholm',
+        languages: '',
+        bio: '',
+        interests: 'fika',
+        isHosting: false,
+        updatedAt: new Date('2026-12-29T09:00:00Z'),
+      },
+    ]);
+    prismaMock.eventAttendee.groupBy.mockResolvedValue([
+      { userId: 'u3', _count: { _all: 2 } },
     ]);
 
     const res = await request(app)
       .get('/api/v1/users/nearby?limit=2&offset=1&radius=999&city=Stockholm&going_only=true')
       .set(authHeader(token));
     expect(res.status).toBe(200);
-    expect(res.body.hasMore).toBe(true);
+    expect(res.body.hasMore).toBe(false);
     expect(res.body.limit).toBe(2);
     expect(res.body.data).toHaveLength(2);
-    expect(res.body.data[0].distanceKm).toBe(1.2);
+    expect(res.body.data[0].id).toBe('u3');
+    expect(res.body.data[0].distanceKm).toBe(0);
     expect(res.body.data[0].isGoingToEvents).toBe(true);
-    expect(res.body.data).toHaveLength(2);
+    expect(res.body.data[0].eventsJoinedCount).toBe(2);
   });
 
   it('gives a guest only the printed card fields of public adult members', async () => {
@@ -827,7 +855,7 @@ describe('users', () => {
     prismaMock.user.findUnique.mockRejectedValueOnce(new Error('me down'));
     expect((await request(app).get('/api/v1/users/me').set(authHeader(token))).status).toBe(500);
 
-    prismaMock.$queryRaw.mockRejectedValueOnce(new Error('nearby down'));
+    prismaMock.user.findUnique.mockRejectedValueOnce(new Error('nearby down'));
     expect((await request(app).get('/api/v1/users/nearby?lat=59.3&lng=18.1').set(authHeader(token))).status).toBe(500);
 
     prismaMock.user.count.mockRejectedValueOnce(new Error('random down'));

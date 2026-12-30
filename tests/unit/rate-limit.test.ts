@@ -56,8 +56,10 @@ describe('rate limiter wiring', () => {
     const mod = await load(true);
     const limiters = [
       mod.authLimiter,
+      mod.sessionLimiter,
       mod.apiLimiter,
       mod.readyLimiter,
+      mod.nearbyLimiter,
       mod.messageLimiter,
       mod.inviteLimiter,
       mod.emailLimiter,
@@ -77,15 +79,17 @@ describe('rate limiter wiring', () => {
     const mod = await load(false);
     mod.initRateLimiters();
     mod.initRateLimiters();
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(11);
     const app = express();
     app.use((req, _res, next) => {
       (req as any).user = { id: 'user-1' };
       next();
     });
     app.get('/auth', mod.authLimiter, (_req, res) => res.json({ ok: true }));
+    app.get('/session', mod.sessionLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/api', mod.apiLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/ready', mod.readyLimiter, (_req, res) => res.json({ ok: true }));
+    app.get('/nearby', mod.nearbyLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/message', mod.messageLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/invite', mod.inviteLimiter, (_req, res) => res.json({ ok: true }));
     app.get('/email', mod.emailLimiter, (_req, res) => res.json({ ok: true }));
@@ -95,8 +99,10 @@ describe('rate limiter wiring', () => {
 
     for (const path of [
       'auth',
+      'session',
       'api',
       'ready',
+      'nearby',
       'message',
       'invite',
       'email',
@@ -107,7 +113,7 @@ describe('rate limiter wiring', () => {
       const res = await request(app).get(`/${path}`);
       expect(res.status).toBe(200);
     }
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(11);
   });
 
   it('builds Redis-backed stores when a client is connected', async () => {
@@ -116,12 +122,14 @@ describe('rate limiter wiring', () => {
     const mod = await load(false);
 
     expect(() => mod.initRateLimiters()).not.toThrow();
-    expect(redis.getRedisClient).toHaveBeenCalledTimes(9);
-    expect(redis.redisStore).toHaveBeenCalledTimes(9);
+    expect(redis.getRedisClient).toHaveBeenCalledTimes(11);
+    expect(redis.redisStore).toHaveBeenCalledTimes(11);
     expect(redis.redisStore.mock.calls.map(([options]) => options.prefix)).toEqual([
       'rl:auth:',
+      'rl:session:',
       'rl:api:',
       'rl:ready:',
+      'rl:nearby:',
       'rl:msg:',
       'rl:invite:',
       'rl:email:',
@@ -220,5 +228,30 @@ describe('rate limiter wiring', () => {
 
     await expect(request(app).get('/invite')).resolves.toMatchObject({ status: 200 });
     await expect(request(app).get('/message')).resolves.toMatchObject({ status: 200 });
+  });
+
+  it('gives nearby discovery its own 120/min budget separate from messageLimiter', async () => {
+    const mod = await load(false);
+    mod.initRateLimiters();
+    const app = express();
+    app.use((req, _res, next) => {
+      (req as any).user = { id: 'nearby-reader' };
+      next();
+    });
+    app.get('/nearby', mod.nearbyLimiter, (_req, res) => res.json({ ok: true }));
+    app.post('/message', mod.messageLimiter, (_req, res) => res.json({ ok: true }));
+
+    for (let index = 0; index < 120; index += 1) {
+      await expect(request(app).get('/nearby')).resolves.toMatchObject({ status: 200 });
+    }
+    const limited = await request(app).get('/nearby');
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({
+      success: false,
+      message: 'Too many nearby discovery requests. Please slow down.',
+    });
+
+    // Messaging quota for the same user remains untouched.
+    await expect(request(app).post('/message')).resolves.toMatchObject({ status: 200 });
   });
 });

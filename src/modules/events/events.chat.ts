@@ -5,6 +5,7 @@ import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { emitEventChatChanged } from '../../services/eventSystemMessages';
 import { emitNotificationFrame } from '../../services/notificationFrames';
+import { getBlockedIdsForViewer } from '../../services/nearbyCache';
 import { getSocketIO } from '../chat/chat.gateway';
 import { isBlockedPair, publicCopyLeaks } from './events.shared';
 
@@ -176,11 +177,7 @@ function serializeMessage(msg: MessageRow, blockedIds: string[] = []) {
 }
 
 async function blockedIdsFor(userId: string): Promise<string[]> {
-  const blocks = await prisma.block.findMany({
-    where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
-    select: { blockerId: true, blockedId: true },
-  });
-  return [...new Set(blocks.map((b) => (b.blockerId === userId ? b.blockedId : b.blockerId)))];
+  return [...(await getBlockedIdsForViewer(userId))];
 }
 
 /** Clients upsert by id, so one frame serves a new, edited or deleted message. */
@@ -383,7 +380,7 @@ function sendMessage(channel: EventMessageChannel): Handler {
       if (!parsed.success) {
         return res.status(400).json({
           success: false,
-          message: parsed.error.issues[0]?.message || 'Invalid message payload.',
+          message: parsed.error.issues[0].message,
         });
       }
 
@@ -475,7 +472,7 @@ export const eventChatHandlers = {
       if (!parsed.success) {
         return res.status(400).json({
           success: false,
-          message: parsed.error.issues[0]?.message || 'Invalid message payload.',
+          message: parsed.error.issues[0].message,
         });
       }
       const existing = await prisma.eventChatMessage.findFirst({

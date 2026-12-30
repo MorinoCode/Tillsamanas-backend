@@ -32,7 +32,9 @@ vi.mock('../../src/middlewares/rateLimit', () => {
   return {
     apiLimiter: gate('api'),
     readyLimiter: gate('ready'),
+    nearbyLimiter: passthrough,
     authLimiter: passthrough,
+    sessionLimiter: passthrough,
     messageLimiter: passthrough,
     inviteLimiter: passthrough,
     emailLimiter: passthrough,

@@ -55,7 +55,7 @@ export const pushNotificationHandlers = {
       if (!parsed.success) {
         return res.status(400).json({
           success: false,
-          message: parsed.error.issues[0]?.message || 'Invalid push subscription',
+          message: parsed.error.issues[0].message,
         });
       }
       const userId = req.user!.id;

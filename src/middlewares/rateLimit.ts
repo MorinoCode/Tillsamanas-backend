@@ -19,7 +19,18 @@ function redisStore(prefix: string): RedisStore | undefined {
 }
 
 function build(
-  kind: 'auth' | 'api' | 'ready' | 'message' | 'invite' | 'email' | 'appeal' | 'security' | 'event'
+  kind:
+    | 'auth'
+    | 'session'
+    | 'api'
+    | 'ready'
+    | 'nearby'
+    | 'message'
+    | 'invite'
+    | 'email'
+    | 'appeal'
+    | 'security'
+    | 'event'
 ): RequestHandler {
   // The E2E suites intentionally create many accounts and sessions from one
   // loopback address. Only a process explicitly started in test mode can opt
@@ -65,6 +76,24 @@ function build(
         message: {
           success: false,
           message: 'Too many authentication attempts. Please try again later.'
+        }
+      })
+    );
+  }
+
+  // Refresh and logout are unauthenticated routes that hit the Session table;
+  // throttle per IP fail-closed so a flood cannot exhaust DB connections.
+  if (kind === 'session') {
+    return failClosed(
+      rateLimit({
+        ...common,
+        passOnStoreError: false,
+        windowMs: FIFTEEN_MINUTES,
+        limit: 60,
+        store: redisStore('rl:session:'),
+        message: {
+          success: false,
+          message: 'Too many session requests. Please try again later.'
         }
       })
     );
@@ -134,6 +163,22 @@ function build(
   const keyGenerator = (req: Parameters<RequestHandler>[0]) =>
     (req as AuthenticatedRequest).user?.id || req.ip || 'anonymous';
 
+  // Read-only nearby discovery gets its own generous per-user bucket so
+  // rapid city/filter browsing never consumes a member's messaging/RSVP quota.
+  if (kind === 'nearby') {
+    return rateLimit({
+      ...failOpen,
+      windowMs: ONE_MINUTE,
+      limit: 120,
+      keyGenerator,
+      store: redisStore('rl:nearby:'),
+      message: {
+        success: false,
+        message: 'Too many nearby discovery requests. Please slow down.'
+      }
+    });
+  }
+
   // Password/email changes are authenticated and expensive (bcrypt + mail).
   if (kind === 'security') {
     return failClosed(
@@ -200,7 +245,19 @@ function build(
 }
 
 const limiters: Partial<Record<string, RequestHandler>> = {};
-const kinds = ['auth', 'api', 'ready', 'message', 'invite', 'email', 'appeal', 'security', 'event'] as const;
+const kinds = [
+  'auth',
+  'session',
+  'api',
+  'ready',
+  'nearby',
+  'message',
+  'invite',
+  'email',
+  'appeal',
+  'security',
+  'event',
+] as const;
 
 /**
  * Builds every limiter once, after Redis is connected and before the server
@@ -220,9 +277,13 @@ function get(kind: (typeof kinds)[number]): RequestHandler {
 
 export const authLimiter: RequestHandler = (req, res, next) =>
   get('auth')(req, res, next);
+export const sessionLimiter: RequestHandler = (req, res, next) =>
+  get('session')(req, res, next);
 export const apiLimiter: RequestHandler = (req, res, next) => get('api')(req, res, next);
 export const readyLimiter: RequestHandler = (req, res, next) =>
   get('ready')(req, res, next);
+export const nearbyLimiter: RequestHandler = (req, res, next) =>
+  get('nearby')(req, res, next);
 export const messageLimiter: RequestHandler = (req, res, next) =>
   get('message')(req, res, next);
 export const inviteLimiter: RequestHandler = (req, res, next) =>

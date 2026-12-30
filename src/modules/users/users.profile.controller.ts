@@ -8,6 +8,8 @@ import { getMissingProfileFields } from '../../services/profileCompleteness';
 import { findCity } from '../../data/cities';
 import { lockLiveUser } from '../../services/userLocks';
 import { clearPendingDigest, clearPendingMemberMail } from '../../services/emailOutbox';
+import { invalidateNearbyCache } from '../../services/nearbyCache';
+import { invalidateUserSessionsCache } from '../../services/sessionCache';
 import { parseJsonArray, splitCsv, updateProfileSchema } from './users.shared';
 import { deleteMe } from './users.erasure';
 
@@ -153,6 +155,8 @@ export const profileMethods = {
       if (!updated) {
         return res.status(404).json({ success: false, message: 'User not found' });
       }
+      await invalidateNearbyCache();
+      await invalidateUserSessionsCache(userId);
 
       if (updated.email && (parsed.emailNotifications === false || parsed.eventReminders === false)) {
         // Opting out must cancel mail already queued, not only stop future

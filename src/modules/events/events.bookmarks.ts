@@ -1,28 +1,55 @@
 import { NextFunction, Response } from 'express';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
+import { getBlockedIdsForViewer } from '../../services/nearbyCache';
 import { cardOf, EVENT_CARD_SELECT, isBlockedPair } from './events.shared';
+
+const DEFAULT_BOOKMARK_LIMIT = 50;
+const MAX_BOOKMARK_LIMIT = 100;
+
+function parseBookmarkCursor(
+  raw: unknown
+): { createdAt: Date; eventId: string } | null | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const [instant, eventId] = raw.split('|');
+  const createdAt = new Date(instant);
+  return eventId && !Number.isNaN(createdAt.getTime()) ? { createdAt, eventId } : null;
+}
 
 export const bookmarkHandlers = {
   /** GET /api/v1/events/bookmarks */
   async listBookmarks(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
-      const rows = await prisma.eventBookmark.findMany({
+      const query = req.query ?? {};
+      const parsedLimit = parseInt(query.limit as string, 10);
+      const limit = Number.isFinite(parsedLimit)
+        ? Math.min(MAX_BOOKMARK_LIMIT, Math.max(1, parsedLimit))
+        : DEFAULT_BOOKMARK_LIMIT;
+      const cursor = parseBookmarkCursor(query.cursor);
+      if (cursor === null) {
+        return res.status(400).json({ success: false, message: 'Invalid cursor' });
+      }
+
+      const blockedIds = [...(await getBlockedIdsForViewer(userId))];
+      const rawRows = await prisma.eventBookmark.findMany({
         where: {
           userId,
+          ...(cursor
+            ? {
+                OR: [
+                  { createdAt: { lt: cursor.createdAt } },
+                  { createdAt: cursor.createdAt, eventId: { lt: cursor.eventId } },
+                ],
+              }
+            : {}),
           event: {
             hiddenAt: null,
-            host: {
-              is: {
-                blocksMade: { none: { blockedId: userId } },
-                blocksReceived: { none: { blockerId: userId } },
-              },
-            },
+            ...(blockedIds.length > 0 ? { hostId: { notIn: blockedIds } } : {}),
           },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
+        orderBy: [{ createdAt: 'desc' }, { eventId: 'desc' }],
+        take: limit + 1,
         select: {
           eventId: true,
           createdAt: true,
@@ -34,6 +61,10 @@ export const bookmarkHandlers = {
           },
         },
       });
+
+      const hasMore = rawRows.length > limit;
+      const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
+      const last = rows[rows.length - 1];
 
       const data = rows.map((row) => {
         const viewerStatus = row.event.attendees?.[0]?.status ?? null;
@@ -52,6 +83,12 @@ export const bookmarkHandlers = {
       return res.status(200).json({
         success: true,
         count: data.length,
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor:
+            hasMore && last ? `${last.createdAt.toISOString()}|${last.eventId}` : null,
+        },
         eventIds: rows.map((r) => r.eventId),
         data,
       });

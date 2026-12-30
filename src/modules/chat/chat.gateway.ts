@@ -2,7 +2,8 @@ import { Server as SocketIOServer, Socket } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { verifyToken } from '../../utils/jwt';
 import { prisma } from '../../db/prisma';
-import { hasActiveSession } from '../../middlewares/auth';
+import { getRedisClient } from '../../db/redis';
+import { batchCheckActiveSessions, hasActiveSession } from '../../middlewares/auth';
 import { recordSocketAuthFailure, recordSocketDisconnect } from '../../middlewares/metrics';
 import { INSTANCE_ID } from '../../utils/instance';
 import { sanitizeString } from '../../middlewares/sanitizeInput';
@@ -38,6 +39,32 @@ function allowMemberEvent(userId: string, kind: MemberRateKind, now = Date.now()
   }
   window.count += 1;
   return window.count <= limit;
+}
+
+/**
+ * Shared Redis-backed rate limiter for DB-hitting socket events (`join`,
+ * `message`) so budgets hold across multiple API replicas; falls back cleanly
+ * to the local window map when Redis is absent or unreachable.
+ */
+async function allowMemberEventDistributed(
+  userId: string,
+  kind: Exclude<MemberRateKind, 'typing'>
+): Promise<boolean> {
+  const redis = getRedisClient();
+  if (redis) {
+    const { windowMs, limit } = MEMBER_RATE_LIMITS[kind];
+    const key = `ws:rl:v1:${kind}:${userId}`;
+    try {
+      const count = await redis.incr(key);
+      if (count === 1) {
+        await redis.pExpire(key, windowMs);
+      }
+      return count <= limit;
+    } catch {
+      // Fall back to local in-process window on Redis error.
+    }
+  }
+  return allowMemberEvent(userId, kind);
 }
 
 function pruneMemberRateWindows(now: number): void {
@@ -222,7 +249,7 @@ export async function initSocketIO(
 
       // Bound join fan-out before the two database reads below. A member can
       // join many conversations, but not unlimited times per minute.
-      if (!allowMemberEvent(userId, 'join')) {
+      if (!(await allowMemberEventDistributed(userId, 'join'))) {
         reply?.({ ok: false, error: 'rate_limited' });
         return;
       }
@@ -272,7 +299,7 @@ export async function initSocketIO(
         reply?.({ ok: false, error: 'not_a_member' });
         return;
       }
-      if (!allowMemberEvent(userId, 'join')) {
+      if (!(await allowMemberEventDistributed(userId, 'join'))) {
         reply?.({ ok: false, error: 'rate_limited' });
         return;
       }
@@ -349,7 +376,7 @@ export async function initSocketIO(
           return;
         }
 
-        if (!allowMemberEvent(senderId, 'message')) {
+        if (!(await allowMemberEventDistributed(senderId, 'message'))) {
           socket.emit('message_error', {
             message: 'You are sending messages too quickly.'
           });
@@ -513,15 +540,22 @@ export async function initSocketIO(
     void (async () => {
       const now = Date.now();
       pruneMemberRateWindows(now);
-      for (const [socket, session] of [...sessionSockets]) {
-        let active: boolean;
-        try {
-          active = await hasActiveSession({ userId: session.userId, sid: session.sessionId });
-        } catch (error) {
-          console.error('[socket.io] session sweep failed:', error);
-          continue;
-        }
-        if (!active) {
+      const liveEntries = [...sessionSockets];
+      if (liveEntries.length === 0) return;
+      let activeSids: Set<string>;
+      try {
+        activeSids = await batchCheckActiveSessions(
+          liveEntries.map(([, session]) => ({
+            userId: session.userId,
+            sid: session.sessionId,
+          }))
+        );
+      } catch (error) {
+        console.error('[socket.io] session sweep failed:', error);
+        return;
+      }
+      for (const [socket, session] of liveEntries) {
+        if (!activeSids.has(session.sessionId)) {
           sessionSockets.delete(socket);
           socket.disconnect(true);
         }

@@ -15,9 +15,25 @@ let cacheGeneration = 0;
 let pendingInvalidations = 0;
 let sharedInvalidationFailed = false;
 const GENERATION_KEY = 'public:cache:generation';
+const invalidationListeners = new Set<() => void>();
+
+/**
+ * Registers a synchronous L1 eviction hook invoked whenever
+ * `invalidatePublicCache()` fires, so domain caches share the same atomic
+ * Redis generation counter with zero extra Redis round-trips.
+ */
+export function onPublicCacheInvalidate(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => {
+    invalidationListeners.delete(listener);
+  };
+}
 
 export async function invalidatePublicCache(): Promise<void> {
   cacheGeneration += 1;
+  for (const listener of invalidationListeners) {
+    listener();
+  }
   pendingInvalidations += 1;
   const redis = getRedisClient();
   try {
@@ -37,7 +53,7 @@ export async function invalidatePublicCache(): Promise<void> {
   }
 }
 
-async function currentGeneration(): Promise<number> {
+export async function getPublicCacheGeneration(): Promise<number> {
   // While a write is publishing its invalidation, keep this replica on the
   // local generation so its own next request cannot read the pre-write key.
   if (pendingInvalidations > 0) return cacheGeneration;
@@ -75,7 +91,7 @@ export function publicCache(ttlMs: number, maxAgeSeconds: number): RequestHandle
       return next();
     }
 
-    const key = `${await currentGeneration()}:${req.originalUrl}`;
+    const key = `${await getPublicCacheGeneration()}:${req.originalUrl}`;
     const hit = entries.get(key);
 
     if (hit && hit.expiresAt > Date.now()) {

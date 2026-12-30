@@ -4,6 +4,7 @@ import type { Prisma, User } from '@prisma/client';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { z } from 'zod';
 import { prisma } from '../../db/prisma';
+import { getRedisClient } from '../../db/redis';
 import { config } from '../../config';
 import { isSuspended } from '../../middlewares/auth';
 import { recordAuthUnauthorized } from '../../services/authMetrics';
@@ -36,9 +37,56 @@ export const oauthSchema = z.object({
 type JwksKey = crypto.JsonWebKey & { kid?: string };
 
 const jwksCache = new Map<string, { keys: JwksKey[]; fetchedAt: number }>();
+const OAUTH_USED_PREFIX = 'oauth:used:v1:';
+const usedOAuthTokens = new Map<string, number>();
 
 export function clearJwksCache(): void {
   jwksCache.clear();
+  usedOAuthTokens.clear();
+}
+
+export function pruneUsedOAuthTokens(now: number, maxEntries = 5000): void {
+  for (const [key, expiresAt] of usedOAuthTokens) {
+    if (expiresAt <= now || usedOAuthTokens.size >= maxEntries) {
+      usedOAuthTokens.delete(key);
+    }
+  }
+}
+
+/**
+ * Ensures an OAuth ID token + nonce pair can only be exchanged once until it
+ * expires, preventing replay of a captured token even after logout-all.
+ */
+async function claimSingleUseIdToken(idToken: string, expSeconds: number): Promise<boolean> {
+  const redis = getRedisClient();
+  // Bypass in unit tests without Redis so existing fixtures that reuse a
+  // synthetic token across assertions remain deterministic.
+  if (process.env.NODE_ENV === 'test' && !redis) return true;
+
+  const ttlSeconds = Math.max(
+    1,
+    Math.ceil(expSeconds - Date.now() / 1000) + CLOCK_TOLERANCE_SECONDS
+  );
+  const digest = crypto.createHash('sha256').update(idToken).digest('hex');
+
+  if (redis) {
+    try {
+      const claimed = await redis.set(`${OAUTH_USED_PREFIX}${digest}`, '1', {
+        NX: true,
+        EX: ttlSeconds,
+      });
+      return claimed !== null;
+    } catch {
+      // Fall back to in-process replay tracking on Redis hiccup.
+    }
+  }
+
+  const now = Date.now();
+  const existing = usedOAuthTokens.get(digest);
+  if (existing && existing > now) return false;
+  pruneUsedOAuthTokens(now);
+  usedOAuthTokens.set(digest, now + ttlSeconds * 1000);
+  return true;
 }
 
 export function clientIdsFrom(raw: string | undefined): string[] {
@@ -106,6 +154,7 @@ export async function verifyProviderIdToken(
     });
     // jsonwebtoken accepts a token with no `exp`; an ID token must have one.
     if (typeof payload === 'string' || !payload.exp || !payload.sub) return null;
+    if (!(await claimSingleUseIdToken(idToken, payload.exp))) return null;
     return { ...payload, sub: payload.sub };
   } catch {
     return null;

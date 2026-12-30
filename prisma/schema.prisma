@@ -167,6 +167,9 @@ model User {
   // Notification preferences. Security mail (reset/verify) ignores these.
   emailNotifications    Boolean   @default(true)
   eventReminders        Boolean   @default(true)
+  // Monotonic version bound into personal calendar feed HMAC tokens so
+  // password changes, email changes and logout-all revoke leaked links.
+  calendarTokenVersion  Int       @default(1)
   // Opt-in: the weekly email with coming events in the member's city.
   weeklyDigest          Boolean   @default(false)
   // Stored so transactional mail can be written in the member's language.

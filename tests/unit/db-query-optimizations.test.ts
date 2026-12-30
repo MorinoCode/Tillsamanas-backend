@@ -19,6 +19,7 @@ import { MAX_NEARBY_OFFSET } from '../../src/modules/users/users.shared';
 
 function makeRes() {
   const res: any = { statusCode: 200, body: null };
+  res.setHeader = vi.fn();
   res.status = (code: number) => {
     res.statusCode = code;
     return res;
@@ -192,18 +193,19 @@ describe('database query & N+1 optimizations', () => {
     });
   });
 
-  it('bounds listFollowing queries with take: 200 and clamps extreme getNearby offsets', async () => {
+  it('bounds listFollowing queries with keyset pagination and clamps extreme getNearby offsets', async () => {
     prismaMock.hostFollow.findMany.mockResolvedValue([]);
     const resFollow = makeRes();
     await followMethods.listFollowing({ user: { id: 'u1' } } as any, resFollow, vi.fn());
-    expect(prismaMock.hostFollow.findMany.mock.calls[0][0].take).toBe(200);
+    expect(prismaMock.hostFollow.findMany.mock.calls[0][0].take).toBe(101);
 
     prismaMock.user.findUnique.mockResolvedValue({
       latitude: 59.33,
       longitude: 18.06,
       email: 'u1@example.com',
     });
-    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.block.findMany.mockResolvedValue([]);
+    prismaMock.user.findMany.mockResolvedValue([]);
     const resNearby = makeRes();
     await discoveryMethods.getNearby(
       { user: { id: 'u1' }, query: { offset: '9999999' } } as any,

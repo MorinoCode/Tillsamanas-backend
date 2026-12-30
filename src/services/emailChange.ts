@@ -6,6 +6,7 @@ import { emailChangeConfirmEmail, emailChangedEmail } from './emailTemplates';
 import { isLanguage, webPath, type Language } from './lang';
 import { recordSecurityEvent } from './securityAudit';
 import { revokedSessionData } from './sessions';
+import { invalidateUserSessionsCache } from './sessionCache';
 import { disconnectSessionSockets, getSocketIO } from '../modules/chat/chat.gateway';
 
 /**
@@ -250,7 +251,11 @@ export async function confirmEmailChange(input: {
       // this condition a stale request could overwrite a newer email change.
       const updated = await tx.user.updateMany({
         where: { id: request.userId, email: current.oldEmail },
-        data: { email: current.newEmail, isVerified: true },
+        data: {
+          email: current.newEmail,
+          isVerified: true,
+          calendarTokenVersion: { increment: 1 },
+        },
       });
       if (updated.count === 0) return { outcome: 'conflict', revoked: 0 };
       // The confirmation link is usually opened without an access token, so
@@ -310,6 +315,7 @@ export async function confirmEmailChange(input: {
     return { outcome: 'conflict' };
   }
 
+  await invalidateUserSessionsCache(request.userId);
   // Every session was revoked; close live sockets so the old devices stop
   // receiving room events immediately.
   const io = getSocketIO();

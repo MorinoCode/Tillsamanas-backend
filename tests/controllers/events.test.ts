@@ -142,18 +142,19 @@ describe('events', () => {
       event({
         hostId: 'u1',
         _count: { attendees: 1 },
-        attendees: [
-          { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, user: pendingUser },
-          { userId: 'u2', status: 'PENDING', decidedAt: null, decisionReason: null, user: pendingUser },
-        ],
       })
     );
     prismaMock.block.count.mockResolvedValue(0);
     prismaMock.event.groupBy.mockResolvedValue([{ hostId: 'u2', _count: { _all: 2 } }]);
-    prismaMock.eventAttendee.findMany.mockResolvedValue([
-      { userId: 'u2', event: { id: 'e2', title: 'Later', startsAt: future(48 * 60), hostId: 'u1', attendees: [{ id: 'a' }] } },
-      { userId: 'u2', event: { id: 'e3', title: 'Earlier', startsAt: future(24 * 60), hostId: 'u1', attendees: [{ id: 'b' }] } },
-    ]);
+    prismaMock.eventAttendee.findMany
+      .mockResolvedValueOnce([
+        { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, checkedInAt: null, user: pendingUser },
+        { userId: 'u2', status: 'PENDING', decidedAt: null, decisionReason: null, checkedInAt: null, user: pendingUser },
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'u2', event: { id: 'e2', title: 'Later', startsAt: future(48 * 60), hostId: 'u1', attendees: [{ id: 'a' }] } },
+        { userId: 'u2', event: { id: 'e3', title: 'Earlier', startsAt: future(24 * 60), hostId: 'u1', attendees: [{ id: 'b' }] } },
+      ]);
     prismaMock.attendanceRecord.groupBy
       .mockResolvedValueOnce([
         { userId: 'u2', kind: 'JOINED', _count: { _all: 3 } },
@@ -964,26 +965,29 @@ describe('events', () => {
       event({
         hostId: 'u1',
         _count: { attendees: 2 },
-        attendees: [
-          { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, user: pendingUser },
-          { userId: 'u2', status: 'PENDING', decidedAt: null, decisionReason: null, user: pendingUser },
-          {
-            userId: 'u3',
-            status: 'APPROVED',
-            decidedAt: null,
-            decisionReason: null,
-            user: user({ id: 'u3', name: 'Approved Guest' }),
-          },
-        ],
       })
     );
     prismaMock.block.count.mockResolvedValue(0);
     prismaMock.event.groupBy.mockResolvedValue([]);
+    const hostAttendees = [
+      { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, checkedInAt: null, user: pendingUser },
+      { userId: 'u2', status: 'PENDING', decidedAt: null, decisionReason: null, checkedInAt: null, user: pendingUser },
+      {
+        userId: 'u3',
+        status: 'APPROVED',
+        decidedAt: null,
+        decisionReason: null,
+        checkedInAt: null,
+        user: user({ id: 'u3', name: 'Approved Guest' }),
+      },
+    ];
     const shared = {
       userId: 'u2',
       event: { id: 'e2', title: 'Later', startsAt: future(48 * 60), hostId: 'u1', attendees: [{ id: 'a' }] },
     };
-    prismaMock.eventAttendee.findMany.mockResolvedValue([shared, shared]);
+    prismaMock.eventAttendee.findMany.mockImplementation(async (args: { where?: { eventId?: unknown } }) =>
+      args?.where?.eventId === 'e1' ? hostAttendees : [shared, shared]
+    );
 
     const res = await request(app).get('/api/v1/events/e1').set(authHeader(token));
     expect(res.status).toBe(200);

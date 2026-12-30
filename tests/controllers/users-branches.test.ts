@@ -49,22 +49,53 @@ describe('users branch behaviour', () => {
     expect(prismaMock.user.findMany.mock.calls[0][0].skip).toBe(0);
   });
 
-  it('reports hasMore while dropping a candidate whose row disappeared', async () => {
+  it('reports hasMore with nextCursor while filtering blocked members', async () => {
     const token = loginAs();
-    prismaMock.$queryRaw.mockResolvedValueOnce([
-      { id: 'u2', distanceKm: 1.2 },
-      { id: 'u3', distanceKm: 2.4 },
-      { id: 'u4', distanceKm: 3.6 },
-    ]);
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      latitude: 59.3293,
+      longitude: 18.0686,
+      email: 'u1@example.com',
+    });
+    prismaMock.block.findMany.mockResolvedValueOnce([{ blockerId: 'u1', blockedId: 'u3' }]);
     prismaMock.user.findMany.mockResolvedValueOnce([
       user({
         id: 'u2',
+        city: 'Stockholm',
+        isVerified: true,
         photos: '[]',
         languages: 'FA',
         interests: 'fika',
-        _count: { eventRsvps: 0 },
+        updatedAt: new Date('2026-12-29T12:00:00Z'),
+      }),
+      user({
+        id: 'u3',
+        city: 'Stockholm',
+        isVerified: true,
+        photos: '[]',
+        languages: 'FA',
+        interests: 'fika',
+        updatedAt: new Date('2026-12-29T11:00:00Z'),
+      }),
+      user({
+        id: 'u4',
+        city: 'Stockholm',
+        isVerified: false,
+        photos: '[]',
+        languages: 'SV',
+        interests: 'fika',
+        updatedAt: new Date('2026-12-29T10:00:00Z'),
+      }),
+      user({
+        id: 'u5',
+        city: 'Södertälje',
+        isVerified: false,
+        photos: '[]',
+        languages: 'EN',
+        interests: 'fika',
+        updatedAt: new Date('2026-12-29T09:00:00Z'),
       }),
     ]);
+    prismaMock.eventAttendee.groupBy.mockResolvedValueOnce([]);
 
     const page = await request(app)
       .get('/api/v1/users/nearby?lat=59.3&lng=18.1&limit=2')
@@ -72,15 +103,23 @@ describe('users branch behaviour', () => {
 
     expect(page.status).toBe(200);
     expect(page.body.hasMore).toBe(true);
-    expect(page.body.count).toBe(1);
-    expect(page.body.data[0].id).toBe('u2');
+    expect(page.body.nextCursor).toEqual(expect.any(String));
+    expect(page.body.count).toBe(2);
+    expect(page.body.data.map((r: any) => r.id)).toEqual(['u2', 'u4']);
 
-    prismaMock.$queryRaw.mockResolvedValueOnce([]);
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      latitude: 59.3293,
+      longitude: 18.0686,
+      email: 'u1@example.com',
+    });
+    prismaMock.block.findMany.mockResolvedValueOnce([]);
+    prismaMock.user.findMany.mockResolvedValueOnce([]);
     const empty = await request(app)
       .get('/api/v1/users/nearby?lat=59.3&lng=18.1&limit=2')
       .set(authHeader(token));
     expect(empty.status).toBe(200);
     expect(empty.body.data).toEqual([]);
+    expect(empty.body.nextCursor).toBeNull();
   });
 
   it('rejects account deletion when a legacy row has no password hash', async () => {

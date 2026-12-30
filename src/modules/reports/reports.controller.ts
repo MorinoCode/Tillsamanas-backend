@@ -88,6 +88,7 @@ export const ReportsController = {
             bio: true,
             avatarUrl: true,
             isVerified: true,
+            isPrivateMode: true,
             createdAt: true,
             deletedAt: true,
           },
@@ -95,11 +96,34 @@ export const ReportsController = {
         if (!target || target.deletedAt) {
           return res.status(404).json({ success: false, message: 'Profile not found' });
         }
+        // Prevent blocked/private-profile existence oracle via POST /reports.
+        const blockedByTarget = await prisma.block.findFirst({
+          where: { blockerId: target.id, blockedId: reporterId },
+          select: { id: true },
+        });
+        if (blockedByTarget) {
+          return res.status(404).json({ success: false, message: 'Profile not found' });
+        }
+        if (target.isPrivateMode) {
+          const sharedConv = await prisma.chatConversation.findFirst({
+            where: {
+              OR: [
+                { user1Id: reporterId, user2Id: target.id },
+                { user1Id: target.id, user2Id: reporterId },
+              ],
+            },
+            select: { id: true },
+          });
+          if (!sharedConv) {
+            return res.status(404).json({ success: false, message: 'Profile not found' });
+          }
+        }
+        const { isPrivateMode: _privateMode, ...publicTarget } = target;
         targetUserId = target.id;
         evidence = {
           snapshotAt: new Date().toISOString(),
           profile: {
-            ...target,
+            ...publicTarget,
             createdAt: target.createdAt.toISOString(),
             // The 404 above guarantees a live profile at snapshot time.
             deletedAt: null,
@@ -129,11 +153,11 @@ export const ReportsController = {
             },
           },
         });
-        const eventMessage = message ? null : await reportedEventMessage(body.targetId, reporterId);
-        if (!message && !eventMessage) {
-          return res.status(404).json({ success: false, message: 'Message not found' });
-        }
-        if (eventMessage) {
+        if (!message) {
+          const eventMessage = await reportedEventMessage(body.targetId, reporterId);
+          if (!eventMessage) {
+            return res.status(404).json({ success: false, message: 'Message not found' });
+          }
           if (eventMessage.senderId === reporterId) {
             return res.status(400).json({ success: false, message: 'You cannot report your own message' });
           }
@@ -151,7 +175,7 @@ export const ReportsController = {
               eventTitle: eventMessage.event.title,
             },
           };
-        } else if (message) {
+        } else {
           const participant =
             message.conversation.user1Id === reporterId ||
             message.conversation.user2Id === reporterId;
@@ -211,11 +235,23 @@ export const ReportsController = {
             host: { select: { id: true, name: true, email: true } },
           },
         });
-        if (!event) {
+        if (!event || event.hiddenAt) {
           return res.status(404).json({ success: false, message: 'Event not found' });
         }
         if (event.hostId === reporterId) {
           return res.status(400).json({ success: false, message: 'You cannot report your own event' });
+        }
+        const hostBlocked = await prisma.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: event.hostId, blockedId: reporterId },
+              { blockerId: reporterId, blockedId: event.hostId },
+            ],
+          },
+          select: { id: true },
+        });
+        if (hostBlocked) {
+          return res.status(404).json({ success: false, message: 'Event not found' });
         }
         targetUserId = event.hostId;
         // Evidence must show what the reporter could actually see. A member who
@@ -247,7 +283,8 @@ export const ReportsController = {
             startsAt: event.startsAt.toISOString(),
             endsAt: event.endsAt?.toISOString() ?? null,
             cancelledAt: event.cancelledAt?.toISOString() ?? null,
-            hiddenAt: event.hiddenAt?.toISOString() ?? null,
+            // The 404 guard above guarantees a visible event at snapshot time.
+            hiddenAt: null,
             createdAt: event.createdAt.toISOString(),
             updatedAt: event.updatedAt.toISOString(),
           },

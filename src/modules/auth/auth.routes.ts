@@ -1,6 +1,12 @@
 import { Router } from 'express';
 import { AuthController } from './auth.controller';
-import { authLimiter, emailLimiter, messageLimiter, securityLimiter } from '../../middlewares/rateLimit';
+import {
+  authLimiter,
+  emailLimiter,
+  messageLimiter,
+  securityLimiter,
+  sessionLimiter,
+} from '../../middlewares/rateLimit';
 import { requireAccount } from '../../middlewares/auth';
 import { memberAuthOriginGuard } from '../../middlewares/moderatorAuth';
 
@@ -33,11 +39,11 @@ router.post(
 // The link is public; the one-time token is the capability.
 router.post('/confirm-email-change', authLimiter, AuthController.confirmEmailChange as any);
 // Sessions: the short-lived access token is renewed with the rotating refresh token.
-router.post('/refresh', AuthController.refresh);
+router.post('/refresh', sessionLimiter, AuthController.refresh);
 // Logout is deliberately public: it authenticates with the refresh token, so a
 // user whose 15-minute access token already expired can still revoke the
 // session. It is idempotent and leaks nothing about whether the token existed.
-router.post('/logout', AuthController.logout as any);
+router.post('/logout', sessionLimiter, AuthController.logout as any);
 router.post('/logout-all', requireAccount as any, securityLimiter, AuthController.logoutAll as any);
 
 export const authRoutes = router;

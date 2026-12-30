@@ -17,9 +17,11 @@ import { createApp } from '../../src/app';
 import { authCounters } from '../../src/services/authMetrics';
 
 const originalMetricsToken = config.metricsToken;
+const originalIsProduction = config.isProduction;
 
 afterEach(() => {
   config.metricsToken = originalMetricsToken;
+  config.isProduction = originalIsProduction;
 });
 
 describe('Express app', () => {
@@ -149,5 +151,15 @@ describe('Express app', () => {
     const app = createApp();
     const res = await request(app).get('/api/docs/');
     expect(res.status).toBe(200);
+  });
+
+  it('sets Strict-Transport-Security in production mode', async () => {
+    config.isProduction = true;
+    const app = createApp();
+    const res = await request(app).get('/api/health');
+    expect(res.status).toBe(200);
+    expect(res.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains'
+    );
   });
 });

@@ -299,6 +299,10 @@ export const sessionHandlers = {
     try {
       const revoked = await prisma.$transaction(async (tx) => {
         await lockUserRow(tx, req.user!.id);
+        await tx.user.update({
+          where: { id: req.user!.id },
+          data: { calendarTokenVersion: { increment: 1 } },
+        });
         return revokeAllSessions(req.user!.id, tx);
       });
       clearRefreshCookie(res);

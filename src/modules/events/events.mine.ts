@@ -3,6 +3,7 @@ import { NextFunction, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
+import { getBlockedIdsForViewer } from '../../services/nearbyCache';
 import { cardOf, EVENT_CARD_SELECT } from './events.shared';
 
 const PAGE_SIZE = 20;
@@ -48,19 +49,13 @@ export async function listMyEvents(req: AuthenticatedRequest, res: Response, nex
       past: { AND: [ended, { OR: [{ hostId: userId }, going] }] },
     };
     const newestFirst = tab === 'past' || tab === 'saved';
+    const blockedIds = [...(await getBlockedIdsForViewer(userId))];
 
     const rows = await prisma.event.findMany({
       where: {
         AND: [
           { hiddenAt: null },
-          {
-            host: {
-              is: {
-                blocksMade: { none: { blockedId: userId } },
-                blocksReceived: { none: { blockerId: userId } },
-              },
-            },
-          },
+          ...(blockedIds.length > 0 ? [{ hostId: { notIn: blockedIds } }] : []),
           tabWhere[tab],
           ...(cursor
             ? [

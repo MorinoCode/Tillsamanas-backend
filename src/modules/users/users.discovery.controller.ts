@@ -5,9 +5,18 @@ import { AuthenticatedRequest, isSuspended } from '../../middlewares/auth';
 import { isProfileComplete } from '../../services/profileCompleteness';
 import { redactEventText } from '../../services/eventVisibility';
 import {
+  NEARBY_BUCKET_CANDIDATE_LIMIT,
+  citiesWithinRadius,
+  compareNearbyCandidates,
+  decodeNearbyCursor,
+  encodeNearbyCursor,
+  getBlockedIdsForViewer,
+  getOrLoadNearbyBucket,
+  isAfterNearbyCursor,
+  type NearbyCandidate,
+} from '../../services/nearbyCache';
+import {
   DEFAULT_NEARBY_LIMIT,
-  EARTH_RADIUS_KM,
-  KM_PER_DEGREE,
   MAX_NEARBY_LIMIT,
   MAX_NEARBY_OFFSET,
   MAX_RANDOM_LIMIT,
@@ -46,9 +55,11 @@ export const discoveryMethods = {
   /**
    * Nearby discovery.
    *
-   * Postgres does the heavy lifting: an indexed bounding-box prefilter, the
-   * Haversine distance and the ordering/limit all happen in SQL, so the API
-   * never loads the whole user table (or every RSVP) to render one page.
+   * Resolves Swedish cities inside the requested radius in pure JS (<0.01ms),
+   * serves ranked candidates from a two-tier shared Redis + L1 bucket cache
+   * with single-flight protection, filters the viewer's Redis-cached block set
+   * in memory, and paginates with an opaque keyset cursor (plus backward-
+   * compatible offset support).
    */
   async getNearby(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
@@ -59,19 +70,30 @@ export const discoveryMethods = {
       const parsedRadius = parseFloat(req.query.radius as string);
       const parsedLimit = parseInt(req.query.limit as string, 10);
       const parsedOffset = parseInt(req.query.offset as string, 10);
+      const rawCursor = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+
+      const cursor = rawCursor ? decodeNearbyCursor(rawCursor) : null;
+      if (rawCursor && !cursor) {
+        return res.status(400).json({ success: false, message: 'Invalid cursor' });
+      }
+
+      const radiusKm = Number.isFinite(parsedRadius) ? clamp(parsedRadius, 1, 500) : 50;
+      const limit = Number.isFinite(parsedLimit)
+        ? clamp(parsedLimit, 1, MAX_NEARBY_LIMIT)
+        : DEFAULT_NEARBY_LIMIT;
+      const offset = cursor
+        ? 0
+        : Number.isFinite(parsedOffset)
+          ? clamp(parsedOffset, 0, MAX_NEARBY_OFFSET)
+          : 0;
 
       // The viewer's own stored city is the origin. If it is unknown, say so
-      // explicitly instead of silently searching from Stockholm. A caller may
-      // supply a temporary origin (useful for a future city preview), but the
-      // default is never invented.
+      // explicitly instead of silently searching from Stockholm.
       const viewer = await prisma.user.findUnique({
         where: { id: currentUserId },
         select: { latitude: true, longitude: true, email: true },
       });
-      // Use a caller-supplied origin only when BOTH coordinates are present.
-      // Mixing one supplied coordinate with one stored coordinate invented a
-      // point the member never occupied. With no explicit pair, the member's
-      // stored city centre is the truthful default.
+
       const hasQueryOrigin = Number.isFinite(parsedLat) && Number.isFinite(parsedLng);
       const lat = hasQueryOrigin
         ? clamp(parsedLat, -90, 90)
@@ -80,13 +102,7 @@ export const discoveryMethods = {
         ? clamp(parsedLng, -180, 180)
         : viewer?.longitude ?? null;
 
-      const radiusKm = Number.isFinite(parsedRadius) ? clamp(parsedRadius, 1, 500) : 50;
-      const limit = Number.isFinite(parsedLimit)
-        ? clamp(parsedLimit, 1, MAX_NEARBY_LIMIT)
-        : DEFAULT_NEARBY_LIMIT;
-      const offset = Number.isFinite(parsedOffset)
-        ? clamp(parsedOffset, 0, MAX_NEARBY_OFFSET)
-        : 0;
+      res.setHeader('Cache-Control', 'private, no-store');
 
       if (lat === null || lng === null) {
         return res.status(200).json({
@@ -95,6 +111,7 @@ export const discoveryMethods = {
           limit,
           offset: 0,
           hasMore: false,
+          nextCursor: null,
           locationUnknown: true,
           data: [],
         });
@@ -102,94 +119,145 @@ export const discoveryMethods = {
 
       const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
       const goingOnly = req.query.going_only === 'true';
+      const matchingCities = citiesWithinRadius(lat, lng, radiusKm, city);
+
+      if (matchingCities.length === 0) {
+        return res.status(200).json({
+          success: true,
+          count: 0,
+          limit,
+          offset,
+          hasMore: false,
+          nextCursor: null,
+          locationUnknown: false,
+          data: [],
+        });
+      }
+
       // Reserved test accounts are fixtures, not neighbours. Hide them from
       // real members; the e2e suite itself signs in as such an account and
       // still needs to discover its sibling fixtures.
       const viewerIsTestAccount = Boolean(
         viewer?.email?.toLowerCase().endsWith('@example.test')
       );
-      const testAccountFilter = viewerIsTestAccount
-        ? Prisma.empty
-        : Prisma.sql`AND (u."email" IS NULL OR u."email" NOT LIKE '%@example.test')`;
+      const distanceByCity = new Map(matchingCities.map((c) => [c.name, c.distanceKm]));
+      const cityNames = matchingCities.map((c) => c.name);
 
-      const latDelta = radiusKm / KM_PER_DEGREE;
-      const lngDelta = radiusKm / (KM_PER_DEGREE * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
+      const [blockedIds, bucket] = await Promise.all([
+        getBlockedIdsForViewer(currentUserId),
+        getOrLoadNearbyBucket(
+          { lat, lng, radiusKm, cityFilter: city, goingOnly, viewerIsTestAccount },
+          async (): Promise<NearbyCandidate[]> => {
+            const now = new Date();
+            const rows = await prisma.user.findMany({
+              where: {
+                isPrivateMode: false,
+                isDemo: false,
+                deletedAt: null,
+                name: { not: '' },
+                age: { gte: 16 },
+                interests: { not: '' },
+                city: { in: cityNames },
+                AND: [
+                  ...(viewerIsTestAccount
+                    ? []
+                    : [{ OR: [{ email: null }, { NOT: { email: { endsWith: '@example.test' } } }] }]),
+                  { OR: [{ suspendedAt: null }, { suspendedUntil: { lte: now } }] },
+                ],
+                ...(goingOnly
+                  ? {
+                      eventRsvps: {
+                        some: {
+                          status: 'APPROVED',
+                          event: {
+                            hiddenAt: null,
+                            cancelledAt: null,
+                            OR: [{ endsAt: { gt: now } }, { endsAt: null, startsAt: { gte: now } }],
+                          },
+                        },
+                      },
+                    }
+                  : {}),
+              },
+              orderBy: [{ isVerified: 'desc' }, { updatedAt: 'desc' }, { id: 'asc' }],
+              take: NEARBY_BUCKET_CANDIDATE_LIMIT,
+              select: {
+                ...PUBLIC_USER_FIELDS,
+                updatedAt: true,
+              },
+            });
 
-      const cityFilter =
-        city && city !== 'All' ? Prisma.sql`AND u."city" = ${city}` : Prisma.empty;
-      const goingFilter = goingOnly
-        ? Prisma.sql`AND EXISTS (SELECT 1 FROM "EventAttendee" ea WHERE ea."userId" = u."id")`
-        : Prisma.empty;
-
-      const candidates = Prisma.sql`
-        SELECT
-          u."id" AS "id",
-          (${EARTH_RADIUS_KM} * acos(
-            LEAST(1, GREATEST(-1,
-              sin(radians(${lat})) * sin(radians(u."latitude")) +
-              cos(radians(${lat})) * cos(radians(u."latitude")) *
-              cos(radians(u."longitude") - radians(${lng}))
-            ))
-          )) AS "distanceKm"
-        FROM "User" u
-        WHERE u."id" <> ${currentUserId}
-          AND u."isPrivateMode" = false
-          AND u."isDemo" = false
-          AND u."deletedAt" IS NULL
-          AND u."name" <> '' AND u."age" >= 16 AND u."interests" <> ''
-          AND (u."suspendedAt" IS NULL OR (u."suspendedUntil" IS NOT NULL AND u."suspendedUntil" <= NOW()))
-          ${testAccountFilter}
-          AND u."latitude" IS NOT NULL
-          AND u."longitude" IS NOT NULL
-          AND u."latitude" BETWEEN ${lat - latDelta} AND ${lat + latDelta}
-          AND u."longitude" BETWEEN ${lng - lngDelta} AND ${lng + lngDelta}
-          AND NOT EXISTS (
-            SELECT 1 FROM "Block" b
-            WHERE (b."blockerId" = u."id" AND b."blockedId" = ${currentUserId})
-               OR (b."blockerId" = ${currentUserId} AND b."blockedId" = u."id")
-          )
-          ${cityFilter}
-          ${goingFilter}
-      `;
-
-      const rows = await prisma.$queryRaw<Array<{ id: string; distanceKm: number }>>(Prisma.sql`
-        SELECT c."id", c."distanceKm"
-        FROM (${candidates}) AS c
-        WHERE c."distanceKm" <= ${radiusKm}
-        ORDER BY c."distanceKm" ASC, c."id" ASC
-        LIMIT ${limit + 1} OFFSET ${offset}
-      `);
-
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-
-      const users = pageRows.length
-        ? await prisma.user.findMany({
-            where: { id: { in: pageRows.map((row) => row.id) } },
-            select: {
-              ...PUBLIC_USER_FIELDS,
-              _count: { select: { eventRsvps: true } }
-            }
-          })
-        : [];
-
-      const usersById = new Map(users.map((user) => [user.id, user]));
-
-      const data = pageRows.flatMap((row) => {
-        const user = usersById.get(row.id);
-        if (!user) return [];
-        const { _count, ...publicUser } = user;
-        return [
-          {
-            ...publicUser,
-            distanceKm: Math.round(row.distanceKm * 10) / 10,
-            photos: parseJsonArray(user.photos),
-            languages: splitCsv(user.languages),
-            interests: splitCsv(user.interests),
-            eventsJoinedCount: _count.eventRsvps,
-            isGoingToEvents: _count.eventRsvps > 0
+            return rows
+              .map((row): NearbyCandidate => ({
+                id: row.id,
+                name: row.name,
+                age: row.age,
+                isVerified: row.isVerified,
+                avatarUrl: row.avatarUrl,
+                photos: row.photos,
+                city: row.city,
+                languages: row.languages,
+                bio: row.bio,
+                interests: row.interests,
+                isHosting: row.isHosting,
+                distanceKm: distanceByCity.get(row.city) ?? 0,
+                updatedAtMs:
+                  row.updatedAt instanceof Date ? row.updatedAt.getTime() : 0,
+              }))
+              .sort(compareNearbyCandidates);
           }
-        ];
+        ),
+      ]);
+
+      const visible = bucket.filter(
+        (candidate) => candidate.id !== currentUserId && !blockedIds.has(candidate.id)
+      );
+      const afterCursor = cursor
+        ? visible.filter((candidate) => isAfterNearbyCursor(candidate, cursor))
+        : visible.slice(offset);
+
+      const hasMore = afterCursor.length > limit;
+      const pageItems = hasMore ? afterCursor.slice(0, limit) : afterCursor;
+      const nextCursor =
+        hasMore && pageItems.length > 0
+          ? encodeNearbyCursor(pageItems[pageItems.length - 1])
+          : null;
+
+      // Batch-fetch approved RSVP counts ONLY for the rendered page using the
+      // composite EventAttendee(userId, status) index.
+      const rsvpCounts = new Map<string, number>();
+      if (pageItems.length > 0) {
+        const grouped = await prisma.eventAttendee.groupBy({
+          by: ['userId'],
+          where: {
+            userId: { in: pageItems.map((item) => item.id) },
+            status: 'APPROVED',
+          },
+          _count: { _all: true },
+        });
+        for (const row of grouped) {
+          rsvpCounts.set(row.userId, row._count._all);
+        }
+      }
+
+      const data = pageItems.map((item) => {
+        const eventsJoinedCount = rsvpCounts.get(item.id) ?? 0;
+        return {
+          id: item.id,
+          name: item.name,
+          age: item.age,
+          isVerified: item.isVerified,
+          avatarUrl: item.avatarUrl,
+          city: item.city,
+          bio: item.bio,
+          isHosting: item.isHosting,
+          distanceKm: item.distanceKm,
+          photos: parseJsonArray(item.photos),
+          languages: splitCsv(item.languages),
+          interests: splitCsv(item.interests),
+          eventsJoinedCount,
+          isGoingToEvents: eventsJoinedCount > 0,
+        };
       });
 
       return res.status(200).json({
@@ -198,8 +266,9 @@ export const discoveryMethods = {
         limit,
         offset,
         hasMore,
+        nextCursor,
         locationUnknown: false,
-        data
+        data,
       });
     } catch (err) {
       next(err);

@@ -2,36 +2,65 @@ import { Response, NextFunction } from 'express';
 import { prisma } from '../../db/prisma';
 import { AuthenticatedRequest } from '../../middlewares/auth';
 import { redactEventText } from '../../services/eventVisibility';
+import { getBlockedIdsForViewer } from '../../services/nearbyCache';
 import { SAFE_SENDER_SELECT } from './invites.shared';
+
+const DEFAULT_INVITE_LIMIT = 50;
+const MAX_INVITE_LIMIT = 100;
+
+function parseInviteCursor(
+  raw: unknown
+): { createdAt: Date; id: string } | null | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const [instant, id] = raw.split('|');
+  const createdAt = new Date(instant);
+  return id && !Number.isNaN(createdAt.getTime()) ? { createdAt, id } : null;
+}
 
 export async function listInvites(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
     const currentUserId = req.user!.id;
     const type = req.query.type as string; // 'received' or 'sent'
-
     const isReceived = type !== 'sent';
 
-    // Old invitations from a blocked pair should not resurface in either
-    // inbox. The relation is one-way in the table but mutual in the product.
-    const blocks = await prisma.block.findMany({
-      where: { OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }] },
-      select: { blockerId: true, blockedId: true },
-    });
-    const blockedIds = blocks.map((block) =>
-      block.blockerId === currentUserId ? block.blockedId : block.blockerId
-    );
+    const parsedLimit = parseInt(req.query.limit as string, 10);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(MAX_INVITE_LIMIT, Math.max(1, parsedLimit))
+      : DEFAULT_INVITE_LIMIT;
+    const cursor = parseInviteCursor(req.query.cursor);
+    if (cursor === null) {
+      return res.status(400).json({ success: false, message: 'Invalid cursor' });
+    }
 
-    const invites = await prisma.invite.findMany({
+    // Old invitations from a blocked pair should not resurface in either
+    // inbox. Read the viewer's mutual block set from Redis when available.
+    const blockedIds = [...(await getBlockedIdsForViewer(currentUserId))];
+    const cursorFilter = cursor
+      ? {
+          OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ],
+        }
+      : undefined;
+
+    const rawInvites = await prisma.invite.findMany({
       where: isReceived
         ? {
             recipientId: currentUserId,
             senderId: { notIn: blockedIds },
-            OR: [{ eventId: null }, { event: { hiddenAt: null } }],
+            AND: [
+              { OR: [{ eventId: null }, { event: { hiddenAt: null } }] },
+              ...(cursorFilter ? [cursorFilter] : []),
+            ],
           }
         : {
             senderId: currentUserId,
             recipientId: { notIn: blockedIds },
-            OR: [{ eventId: null }, { event: { hiddenAt: null } }],
+            AND: [
+              { OR: [{ eventId: null }, { event: { hiddenAt: null } }] },
+              ...(cursorFilter ? [cursorFilter] : []),
+            ],
           },
       include: {
         sender: { select: SAFE_SENDER_SELECT },
@@ -57,9 +86,13 @@ export async function listInvites(req: AuthenticatedRequest, res: Response, next
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
     });
+
+    const hasMore = rawInvites.length > limit;
+    const invites = hasMore ? rawInvites.slice(0, limit) : rawInvites;
+    const last = invites[invites.length - 1];
 
     const formatted = invites.map((inv) => ({
       id: inv.id,
@@ -101,6 +134,12 @@ export async function listInvites(req: AuthenticatedRequest, res: Response, next
     return res.status(200).json({
       success: true,
       count: formatted.length,
+      pagination: {
+        limit,
+        hasMore,
+        nextCursor:
+          hasMore && last ? `${last.createdAt.toISOString()}|${last.id}` : null,
+      },
       data: formatted,
     });
   } catch (err) {

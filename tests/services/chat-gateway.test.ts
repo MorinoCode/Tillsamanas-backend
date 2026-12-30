@@ -5,6 +5,8 @@ const boundary = vi.hoisted(() => ({
   broadcasts: [] as any[],
   verifyToken: vi.fn(),
   hasActiveSession: vi.fn(),
+  batchCheckActiveSessions: vi.fn(),
+  getRedisClient: vi.fn(),
   recordSocketAuthFailure: vi.fn(),
   recordSocketDisconnect: vi.fn(),
   createAdapter: vi.fn(),
@@ -46,8 +48,12 @@ vi.mock('../../src/db/prisma', async () => ({
   prisma: (await import('./support/db')).serviceDb,
 }));
 vi.mock('../../src/utils/jwt', () => ({ verifyToken: boundary.verifyToken }));
+vi.mock('../../src/db/redis', () => ({
+  getRedisClient: boundary.getRedisClient,
+}));
 vi.mock('../../src/middlewares/auth', () => ({
   hasActiveSession: boundary.hasActiveSession,
+  batchCheckActiveSessions: boundary.batchCheckActiveSessions,
 }));
 vi.mock('../../src/middlewares/metrics', () => ({
   recordSocketAuthFailure: boundary.recordSocketAuthFailure,
@@ -114,6 +120,10 @@ beforeEach(() => {
   boundary.broadcasts.length = 0;
   boundary.verifyToken.mockReset();
   boundary.hasActiveSession.mockReset().mockResolvedValue(true);
+  boundary.batchCheckActiveSessions.mockReset().mockImplementation(
+    async (sessions: Array<{ sid: string }>) => new Set(sessions.map((s) => s.sid))
+  );
+  boundary.getRedisClient.mockReset().mockReturnValue(null);
   boundary.recordSocketAuthFailure.mockReset();
   boundary.recordSocketDisconnect.mockReset();
   boundary.createAdapter.mockReset().mockReturnValue(boundary.adapterResult);
@@ -832,31 +842,38 @@ describe('redis adapter', () => {
 });
 
 describe('session sweep', () => {
-  it('closes sockets whose session became inactive and contains lookup errors', async () => {
+  it('closes sockets whose session became inactive in one batched lookup and contains errors', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-06T12:00:00Z'));
     const { connect } = await boot();
+
+    // Sweep with no authenticated sockets skips the DB entirely.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(boundary.batchCheckActiveSessions).not.toHaveBeenCalled();
+
     const active = fakeSocket({ userId: 'u1', sessionId: 's1' });
     const revoked = fakeSocket({ userId: 'u2', sessionId: 's2' });
-    const failing = fakeSocket({ userId: 'u3', sessionId: 's3' });
     const guest = fakeSocket({});
     connect(active);
     connect(revoked);
-    connect(failing);
     connect(guest);
 
-    boundary.hasActiveSession.mockImplementation(async (decoded: { sid: string }) => {
-      if (decoded.sid === 's2') return false;
-      if (decoded.sid === 's3') throw new Error('session store down');
-      return true;
-    });
+    boundary.batchCheckActiveSessions.mockResolvedValueOnce(new Set(['s1']));
 
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(boundary.hasActiveSession).toHaveBeenCalledWith({ userId: 'u1', sid: 's1' });
+    expect(boundary.batchCheckActiveSessions).toHaveBeenCalledTimes(1);
+    expect(boundary.batchCheckActiveSessions).toHaveBeenCalledWith([
+      { userId: 'u1', sid: 's1' },
+      { userId: 'u2', sid: 's2' },
+    ]);
     expect(active.disconnect).not.toHaveBeenCalled();
     expect(revoked.disconnect).toHaveBeenCalledWith(true);
-    expect(failing.disconnect).not.toHaveBeenCalled();
+
+    // Transient sweep store errors keep active sockets connected.
+    boundary.batchCheckActiveSessions.mockRejectedValueOnce(new Error('session store down'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(active.disconnect).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(
       '[socket.io] session sweep failed:',
       expect.objectContaining({ message: 'session store down' })
@@ -864,10 +881,40 @@ describe('session sweep', () => {
 
     // A socket that disconnected itself is no longer checked.
     active.handlers.disconnect();
-    boundary.hasActiveSession.mockClear();
+    boundary.batchCheckActiveSessions.mockClear();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(boundary.hasActiveSession).toHaveBeenCalledTimes(1);
-    expect(boundary.hasActiveSession).toHaveBeenCalledWith({ userId: 'u3', sid: 's3' });
+    expect(boundary.batchCheckActiveSessions).not.toHaveBeenCalled();
+  });
+
+  it('enforces shared Redis rate limits for DB-hitting socket events with local fallback', async () => {
+    const { connect } = await boot();
+    const socket = fakeSocket({ userId: 'u-rl', sessionId: 's-rl' });
+    connect(socket);
+    socket.join('conv_c1');
+    serviceDb.chatConversation.findUnique.mockResolvedValue(null);
+
+    const incr = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(31);
+    const pExpire = vi.fn().mockResolvedValue(1);
+    boundary.getRedisClient.mockReturnValue({ incr, pExpire });
+
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'first' });
+    expect(incr).toHaveBeenCalledWith('ws:rl:v1:message:u-rl');
+    expect(pExpire).toHaveBeenCalledWith('ws:rl:v1:message:u-rl', 60_000);
+    expect(socket.emit).not.toHaveBeenCalledWith('message_error', expect.anything());
+
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'over-limit' });
+    expect(socket.emit).toHaveBeenCalledWith('message_error', {
+      message: 'You are sending messages too quickly.',
+    });
+
+    // Redis error falls back cleanly to local in-process window.
+    socket.emit.mockClear();
+    boundary.getRedisClient.mockReturnValue({
+      incr: vi.fn().mockRejectedValue(new Error('redis down')),
+      pExpire,
+    });
+    await socket.handlers.send_message({ conversationId: 'c1', text: 'fallback' });
+    expect(socket.emit).not.toHaveBeenCalledWith('message_error', expect.anything());
   });
 
   it('prunes expired member send windows and keeps fresh ones', async () => {

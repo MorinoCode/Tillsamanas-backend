@@ -39,7 +39,12 @@ describe('chat', () => {
     prismaMock.block.findMany.mockResolvedValue([]);
     const res = await request(app).get('/api/v1/chat/conversations').set(authHeader(token));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ success: true, count: 0, data: [] });
+    expect(res.body).toEqual({
+      success: true,
+      count: 0,
+      pagination: { limit: 30, hasMore: false, nextCursor: null },
+      data: [],
+    });
     expect(prismaMock.message.groupBy).not.toHaveBeenCalled();
   });
 
@@ -86,6 +91,14 @@ describe('chat', () => {
     expect(res.body.data.messages[0].text).toBe('Second');
     expect(res.body.data.blockedMe).toBe(true);
     expect(res.body.data.nextCursor).toBe(NOW.toISOString());
+    // Scrolling older pages (`?before=...`) is read-only and skips mark-read writes.
+    expect(prismaMock.message.updateMany).not.toHaveBeenCalled();
+
+    // Opening page 1 (without `before`) marks incoming messages read.
+    const latest = await request(app)
+      .get('/api/v1/chat/conversations/c1/messages?limit=1')
+      .set(authHeader(token));
+    expect(latest.status).toBe(200);
     expect(prismaMock.message.updateMany).toHaveBeenCalled();
   });
 

@@ -319,7 +319,7 @@ describe('confirmEmailChange', () => {
 
     expect(serviceDb.user.updateMany).toHaveBeenCalledWith({
       where: { id: 'user-1', email: 'old@example.test' },
-      data: { email: 'new@example.test', isVerified: true },
+      data: { email: 'new@example.test', isVerified: true, calendarTokenVersion: { increment: 1 } },
     });
     expect(serviceDb.session.updateMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', revokedAt: null },

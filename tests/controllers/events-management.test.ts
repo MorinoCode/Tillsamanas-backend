@@ -155,9 +155,9 @@ describe('removing a guest', () => {
       kind: 'CANCELLED',
       actor: 'HOST',
     });
-    expect(prismaMock.eventAttendee.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.eventAttendee.findMany).not.toHaveBeenCalled();
     prismaMock.event.findUnique.mockResolvedValue(event());
     expect((await remove()).status).toBe(200);
-    expect(prismaMock.eventAttendee.findFirst).toHaveBeenCalled();
+    expect(prismaMock.eventAttendee.findMany).toHaveBeenCalled();
   });
 });

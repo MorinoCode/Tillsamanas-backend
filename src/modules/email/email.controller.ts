@@ -60,7 +60,7 @@ function hardenPage(res: Response): void {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
   );
 }
 
@@ -200,6 +200,7 @@ export const EmailPreferencesController = {
       });
       if (user.email) {
         await clearPendingMemberMail(user.email, false);
+        await clearPendingDigest(user.id);
       }
 
       hardenPage(res);

@@ -2,12 +2,14 @@
 # Required in the env file: POSTGRES_PASSWORD, JWT_SECRET, CORS_ORIGIN.
 # See .env.example. Ports are overridable for running beside an existing DB.
 
+# Direct Postgres connection for Prisma migrations (DDL requires session-level access).
 x-database-url: &database-url
   postgresql://${POSTGRES_USER:-tillsamanas_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@postgres:5432/${POSTGRES_DB:-tillsamanas_db}?schema=public
 
-# Every app instance gets a small pool: 2 replicas x 15 < Postgres max_connections (100).
+# App replicas connect through PgBouncer in transaction-pooling mode so 3-4
+# replicas x 30 Prisma connections multiplex cleanly over ~40 Postgres backends.
 x-backend-database-url: &backend-database-url
-  postgresql://${POSTGRES_USER:-tillsamanas_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@postgres:5432/${POSTGRES_DB:-tillsamanas_db}?schema=public&connection_limit=15&pool_timeout=10
+  postgresql://${POSTGRES_USER:-tillsamanas_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@pgbouncer:5432/${POSTGRES_DB:-tillsamanas_db}?schema=public&pgbouncer=true&connection_limit=${PRISMA_CONNECTION_LIMIT:-30}&pool_timeout=10
 
 services:
   # Release gate: the compose stack cannot start the API in cookie mode unless
@@ -91,7 +93,7 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # Backend API + WebSocket server. Two replicas share the Redis adapter.
+  # Backend API + WebSocket server. Replicas share Redis adapter + PgBouncer pool.
   backend:
     build:
       context: .
@@ -100,7 +102,7 @@ services:
     expose:
       - "4000"
     deploy:
-      replicas: 2
+      replicas: ${BACKEND_REPLICAS:-3}
     environment:
       PORT: 4000
       NODE_ENV: production
@@ -193,6 +195,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
       redis:
         condition: service_started
       migrate:
@@ -244,6 +248,38 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # Transaction-mode connection pooler in front of PostgreSQL. Absorbs sudden
+  # cold-start bursts across 2-4+ backend replicas without exhausting Postgres.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p3
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-tillsamanas_admin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}
+      DB_NAME: ${POSTGRES_DB:-tillsamanas_db}
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-400}
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-40}
+      RESERVE_POOL_SIZE: 10
+      RESERVE_POOL_TIMEOUT: 3
+      SERVER_RESET_QUERY: DISCARD ALL
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -p 5432 -U ${POSTGRES_USER:-tillsamanas_admin}"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   # Socket.IO adapter + shared rate-limit/cache state.
   redis:

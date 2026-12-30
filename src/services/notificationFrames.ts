@@ -1,4 +1,5 @@
 import type { Server } from 'socket.io';
+import { invalidateUnreadNotificationCache } from './publicContentCache';
 
 /**
  * Realtime notifications are invalidation signals, not the source of truth.
@@ -26,5 +27,6 @@ export function emitNotificationFrame(
   event: 'event_notification' | 'notification',
   notice: { id: string; type: string; createdAt: Date }
 ): void {
+  void invalidateUnreadNotificationCache(userId);
   io?.to(userId).emit(event, notificationFrame(notice));
 }

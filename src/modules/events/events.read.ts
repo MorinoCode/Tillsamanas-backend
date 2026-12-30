@@ -15,6 +15,12 @@ import {
 } from './events.schemas';
 import { eventWindow, type EventWindow } from '../../utils/stockholm';
 import { cardOf, commaList, EVENT_CARD_SELECT, isBlockedPair } from './events.shared';
+import {
+  getOrLoadEventDetail,
+  getOrLoadEventFeedPage,
+  type CachedEventRow,
+} from '../../services/eventFeedCache';
+import { getBlockedIdsForViewer } from '../../services/nearbyCache';
 
 /** `when=` as a known window; anything else means no date filter. */
 function parseEventWindow(value: unknown): EventWindow | null {
@@ -92,38 +98,60 @@ export const readHandlers = {
           ],
         });
       }
-      if (currentUserId) {
-        // A blocked pair must not keep seeing each other's events. Relation
-        // filters run in SQL, so this also applies to every page, not just the
-        // first one.
-        feedFilters.push({
-          host: {
-            is: {
-              blocksMade: { none: { blockedId: currentUserId } },
-              blocksReceived: { none: { blockerId: currentUserId } },
-            },
+
+      const cityFilter =
+        typeof city === 'string' && city !== 'All' && city !== 'all' ? city : undefined;
+      const categoryFilter =
+        typeof category === 'string' && category !== 'ALL' && category !== 'All'
+          ? category
+          : undefined;
+      const isMyEvents = tab === 'my_events' && Boolean(currentUserId);
+
+      const loadFeedRows = () =>
+        prisma.event.findMany({
+          where: {
+            AND: feedFilters,
+            ...(cityFilter ? { city: cityFilter } : {}),
+            ...(categoryFilter ? { category: categoryFilter } : {}),
+            ...(isMyEvents
+              ? { attendees: { some: { userId: currentUserId, status: 'APPROVED' } } }
+              : {}),
           },
-        });
-      }
+          select: EVENT_CARD_SELECT,
+          orderBy: [{ startsAt: scope === 'past' ? 'desc' : 'asc' }, { id: 'asc' }],
+          take: limit + 1,
+        }) as Promise<CachedEventRow[]>;
 
-      const events = await prisma.event.findMany({
-        where: {
-          AND: feedFilters,
-          ...(city && city !== 'All' && city !== 'all' ? { city: city as string } : {}),
-          ...(category && category !== 'ALL' && category !== 'All'
-            ? { category: category as string }
-            : {}),
-          ...(tab === 'my_events' && currentUserId
-            ? { attendees: { some: { userId: currentUserId, status: 'APPROVED' } } }
-            : {}),
-        },
-        select: EVENT_CARD_SELECT,
-        orderBy: [{ startsAt: scope === 'past' ? 'desc' : 'asc' }, { id: 'asc' }],
-        take: limit + 1,
-      });
+      // Public and member feeds share one L1+Redis page cache; mutual blocks
+      // come from the viewer's Redis block set instead of running two SQL
+      // NOT EXISTS subqueries on every event row.
+      const [rawEvents, blockedIds] = await Promise.all([
+        isMyEvents
+          ? loadFeedRows()
+          : getOrLoadEventFeedPage(
+              {
+                scope,
+                city: cityFilter,
+                category: categoryFilter,
+                when: window,
+                free: req.query.free === '1',
+                q,
+                cursor: rawCursor,
+                limit,
+              },
+              loadFeedRows
+            ),
+        currentUserId
+          ? getBlockedIdsForViewer(currentUserId)
+          : Promise.resolve<Set<string> | null>(null),
+      ]);
 
-      const hasMore = events.length > limit;
-      const page = hasMore ? events.slice(0, limit) : events;
+      const hasMore = rawEvents.length > limit;
+      const rawPage = hasMore ? rawEvents.slice(0, limit) : rawEvents;
+      const page =
+        blockedIds && blockedIds.size > 0
+          ? rawPage.filter((ev) => !blockedIds.has(ev.hostId))
+          : rawPage;
 
       const attendeeStatus = new Map<string, string>();
       if (currentUserId && page.length > 0) {
@@ -154,8 +182,8 @@ export const readHandlers = {
           limit,
           hasMore,
           nextCursor:
-            hasMore && page.length > 0
-              ? `${page[page.length - 1].startsAt.toISOString()}|${page[page.length - 1].id}`
+            hasMore && rawPage.length > 0
+              ? `${rawPage[rawPage.length - 1].startsAt.toISOString()}|${rawPage[rawPage.length - 1].id}`
               : null,
         },
         data: formatted,
@@ -170,97 +198,90 @@ export const readHandlers = {
       const currentUserId = req.user?.id;
       const { id } = req.params;
 
-      const baseEventSelect = {
-        id: true,
-        title: true,
-        persianTitle: true,
-        category: true,
-        startsAt: true,
-        endsAt: true,
-        city: true,
-        venue: true,
-        priceSEK: true,
-        isFree: true,
-        imageUrl: true,
-        spotsLeft: true,
-        description: true,
-        createdAt: true,
-        updatedAt: true,
-        cancelledAt: true,
-        cancelledReason: true,
-        hiddenAt: true,
-        isDemo: true,
-        hostId: true,
-        joinPolicy: true,
-        publicArea: true,
-        privateVenue: true,
-        privateVenueHistory: true,
-        privateDetails: true,
-        swishNumber: true,
-        swishRecipient: true,
-        latitude: true,
-        longitude: true,
-        host: { select: { name: true, avatarUrl: true, isVerified: true, deletedAt: true } },
-        _count: { select: { attendees: { where: { status: 'APPROVED' as const } } } },
-      } as const;
-
-      // Anonymous viewers never receive attendee rows or viewer RSVP status,
-      // so skip joining the attendee + user tables for public/SEO reads.
-      const ev = currentUserId
-        ? await prisma.event.findUnique({
+      // Base event metadata is shared across anonymous, member and host views
+      // through the L1+Redis detail cache; attendees are NEVER joined here.
+      const ev = await getOrLoadEventDetail(
+        id,
+        () =>
+          prisma.event.findUnique({
             where: { id },
-            select: {
-              ...baseEventSelect,
-              attendees: {
-                select: {
-                  userId: true,
-                  status: true,
-                  decidedAt: true,
-                  decisionReason: true,
-                  checkedInAt: true,
-                  user: {
-                    select: {
-                      id: true,
-                      name: true,
-                      age: true,
-                      avatarUrl: true,
-                      isVerified: true,
-                      deletedAt: true,
-                      bio: true,
-                      interests: true,
-                      languages: true,
-                      city: true,
-                      createdAt: true,
-                    },
-                  },
-                },
-              },
-            },
-          })
-        : await prisma.event.findUnique({
-            where: { id },
-            select: baseEventSelect,
-          });
+            select: EVENT_CARD_SELECT,
+          }) as Promise<CachedEventRow | null>
+      );
 
-      if (!ev) {
-        return res.status(404).json({ success: false, message: 'Event not found' });
-      }
-
-      if (ev.hiddenAt) {
-        return res.status(404).json({ success: false, message: 'Event not found' });
-      }
-
-      if (currentUserId && (await isBlockedPair(currentUserId, ev.hostId))) {
-        // Do not confirm that the event exists to a blocked pair.
+      if (!ev || ev.hiddenAt) {
         return res.status(404).json({ success: false, message: 'Event not found' });
       }
 
       const isHost = currentUserId === ev.hostId;
-      const attendees = 'attendees' in ev && Array.isArray(ev.attendees) ? ev.attendees : [];
-      const viewerAttendee = currentUserId
-        ? attendees.find((attendee) => attendee.userId === currentUserId)
-        : undefined;
-      const isGoing = viewerAttendee?.status === 'APPROVED';
+      let viewerStatus: string | null = null;
+      let attendees: Array<{
+        userId: string;
+        status: string;
+        decidedAt: Date | null;
+        decisionReason: string | null;
+        checkedInAt: Date | null;
+        user: {
+          id: string;
+          name: string;
+          age: number | null;
+          avatarUrl: string;
+          isVerified: boolean;
+          deletedAt: Date | null;
+          bio: string;
+          interests: string;
+          languages: string;
+          city: string;
+          createdAt: Date;
+        };
+      }> = [];
+
+      if (currentUserId && !isHost) {
+        // Non-host members only need a single primary-key lookup for their own
+        // RSVP row instead of joining the entire attendee + User list.
+        const [blocked, viewerAttendee] = await Promise.all([
+          isBlockedPair(currentUserId, ev.hostId),
+          prisma.eventAttendee.findUnique({
+            where: { eventId_userId: { eventId: id, userId: currentUserId } },
+            select: { status: true },
+          }),
+        ]);
+        if (blocked) {
+          // Do not confirm that the event exists to a blocked pair.
+          return res.status(404).json({ success: false, message: 'Event not found' });
+        }
+        viewerStatus = viewerAttendee?.status ?? null;
+      } else if (isHost) {
+        attendees = await prisma.eventAttendee.findMany({
+          where: { eventId: id },
+          select: {
+            userId: true,
+            status: true,
+            decidedAt: true,
+            decisionReason: true,
+            checkedInAt: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                age: true,
+                avatarUrl: true,
+                isVerified: true,
+                deletedAt: true,
+                bio: true,
+                interests: true,
+                languages: true,
+                city: true,
+                createdAt: true,
+              },
+            },
+          },
+        });
+        viewerStatus =
+          attendees.find((attendee) => attendee.userId === currentUserId)?.status ?? null;
+      }
+
+      const isGoing = viewerStatus === 'APPROVED';
       const approved = isHost || isGoing;
 
       // Host-only decision context. It is deliberately assembled here rather
@@ -406,7 +427,7 @@ export const readHandlers = {
         data: {
           ...cardOf(ev, ev._count.attendees, { isHost, approved }),
           isGoing,
-          rsvpStatus: viewerAttendee?.status ?? null,
+          rsvpStatus: viewerStatus,
           isHost,
           // Only the host gets a guest list. Other members see the count.
           ...(isHost

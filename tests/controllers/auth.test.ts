@@ -488,7 +488,7 @@ describe('auth', () => {
     expect(changed.body.data).toEqual({ changed: true, sessionsRevoked: 3 });
     expect(prismaMock.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'u1', email: 'old@example.test' },
-      data: { email: 'new@example.test', isVerified: true },
+      data: { email: 'new@example.test', isVerified: true, calendarTokenVersion: { increment: 1 } },
     }));
   });
 

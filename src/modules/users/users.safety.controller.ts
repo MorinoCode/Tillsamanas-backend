@@ -5,6 +5,9 @@ import { AuthenticatedRequest } from '../../middlewares/auth';
 import { clearPendingEventMail, enqueueEmail, kickEmailOutbox } from '../../services/emailOutbox';
 import { recordAuthUnauthorized } from '../../services/authMetrics';
 import { lockUserPair } from '../../services/userLocks';
+import { invalidateUserBlocksCache } from '../../services/nearbyCache';
+import { invalidatePublicCache } from '../../middlewares/publicCache';
+import { getSocketIO } from '../chat/chat.gateway';
 import {
   PUBLIC_USER_FIELDS,
   hostReviewSchema,
@@ -156,7 +159,7 @@ export const safetyMethods = {
         { endsAt: null, startsAt: { gt: now } },
       ];
 
-      await prisma.$transaction(async (tx) => {
+      const affectedEventIds = await prisma.$transaction(async (tx) => {
         // Take the pair lock first, before any event lock. Invites and accepts
         // take the same pair lock, so a block racing either one is ordered and
         // the transaction that runs second sees the committed result.
@@ -244,8 +247,23 @@ export const safetyMethods = {
         // Unsent reminder or update mail for the blocked member can carry this
         // host's private venue, so remove it in the same transaction.
         await clearPendingEventMail(id, target.email, tx);
+        return eventIds;
       });
 
+      // Evict both sides' live sockets from any shared event group chat rooms
+      // so a blocked user cannot continue receiving live messages after removal.
+      const io = getSocketIO();
+      if (io && typeof (io as any).in === 'function') {
+        for (const eventId of affectedEventIds) {
+          (io as any).in(id).socketsLeave?.(`event_chat_${eventId}`);
+          (io as any).in(blockerId).socketsLeave?.(`event_chat_${eventId}`);
+        }
+      }
+
+      await invalidateUserBlocksCache(blockerId, id);
+      if (affectedEventIds.length > 0) {
+        await invalidatePublicCache();
+      }
       return res.status(201).json({ success: true, message: 'Member blocked' });
     } catch (err) {
       next(err);
@@ -257,6 +275,7 @@ export const safetyMethods = {
       const blockerId = req.user!.id;
       const { id } = req.params;
       await prisma.block.deleteMany({ where: { blockerId, blockedId: id } });
+      await invalidateUserBlocksCache(blockerId, id);
       return res.status(200).json({ success: true, message: 'Member unblocked' });
     } catch (err) {
       next(err);

@@ -13,8 +13,10 @@ const mockBlockCount = vi.fn();
 const mockFollowUpsert = vi.fn();
 const mockFollowDeleteMany = vi.fn();
 
-vi.mock('../../src/db/prisma', () => ({
-  prisma: {
+vi.mock('../../src/db/prisma', () => {
+  const prisma: any = {
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    $transaction: (fn: (tx: any) => Promise<any>) => fn(prisma),
     event: { findUnique: (...args: unknown[]) => mockEventFindUnique(...args) },
     eventAttendee: {
       findUnique: (...args: unknown[]) => mockAttendeeFindUnique(...args),
@@ -37,11 +39,14 @@ vi.mock('../../src/db/prisma', () => ({
       upsert: (...args: unknown[]) => mockFollowUpsert(...args),
       deleteMany: (...args: unknown[]) => mockFollowDeleteMany(...args),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 vi.mock('../../src/middlewares/publicCache', () => ({
   invalidatePublicCache: vi.fn().mockResolvedValue(undefined),
+  onPublicCacheInvalidate: vi.fn(),
+  getPublicCacheGeneration: vi.fn().mockResolvedValue(0),
 }));
 
 import { attendeeHandlers } from '../../src/modules/events/events.attendees';

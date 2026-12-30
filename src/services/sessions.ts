@@ -6,6 +6,10 @@ import { recordSecurityEvent } from './securityAudit';
 import { alertOps } from './emailOutbox';
 import { recordAuthReuseDetected } from './authMetrics';
 import { disconnectSessionSockets, getSocketIO } from '../modules/chat/chat.gateway';
+import {
+  invalidateSessionCache,
+  invalidateUserSessionsCache,
+} from './sessionCache';
 
 /**
  * Refresh sessions.
@@ -219,6 +223,7 @@ async function revokeOnReuse(
     where: { id: session.id, revokedAt: null },
     data: revokedSessionData(now),
   });
+  await invalidateSessionCache(session.id);
   // Only the request that actually revoked the family audits and alerts; a
   // second concurrent replay must not duplicate the event or page twice.
   if (revoked.count > 0) {
@@ -416,6 +421,7 @@ export async function revokeSessionById(
     where: { id: sessionId, revokedAt: null },
     data: revokedSessionData(),
   });
+  await invalidateSessionCache(sessionId);
   return session ? { userId: session.userId, sessionId: session.id } : null;
 }
 
@@ -443,6 +449,7 @@ export async function revokeSessionByRefresh(
     select: { id: true, userId: true },
   });
   await prisma.session.updateMany({ where, data: revokedSessionData() });
+  if (session) await invalidateSessionCache(session.id);
   return session ? { userId: session.userId, sessionId: session.id } : null;
 }
 
@@ -467,6 +474,7 @@ export async function revokeAllSessions(
     data: revokedSessionData(),
   });
   await dropPushSubscriptions(userId, tx);
+  await invalidateUserSessionsCache(userId);
   return result.count;
 }
 
@@ -513,6 +521,7 @@ export async function revokeOtherSessions(
     data: revokedSessionData(),
   });
   await dropPushSubscriptions(userId, tx);
+  await invalidateUserSessionsCache(userId);
   return result.count;
 }
 
@@ -525,6 +534,9 @@ export async function revokeUserSession(
     where: { id: sessionId, userId, revokedAt: null },
     data: revokedSessionData(),
   });
-  if (result.count > 0) await dropPushSubscriptions(userId);
+  if (result.count > 0) {
+    await dropPushSubscriptions(userId);
+    await invalidateSessionCache(sessionId);
+  }
   return result.count > 0;
 }

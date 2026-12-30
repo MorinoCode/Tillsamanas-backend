@@ -2,6 +2,8 @@ import { ModerationActionType, ModerationTargetType, Prisma } from '@prisma/clie
 import { prisma } from '../db/prisma';
 import { getSocketIO } from '../modules/chat/chat.gateway';
 import { invalidatePublicCache } from '../middlewares/publicCache';
+import { invalidateNearbyCache } from './nearbyCache';
+import { invalidateUserSessionsCache } from './sessionCache';
 import { emitEventChatChanged } from './eventSystemMessages';
 import { redactEventText } from './eventVisibility';
 import { enqueueEmail, kickEmailOutbox } from './emailOutbox';
@@ -421,6 +423,8 @@ export async function suspendUserInTransaction(
  * disconnecting sockets and draining the notice queued in that transaction.
  */
 export async function finishSuspension(user: SuspendedUser): Promise<void> {
+  await invalidateNearbyCache();
+  await invalidateUserSessionsCache(user.id);
   // Sessions were revoked and the notice queued in the transaction. A socket
   // adapter failure must not skip the outbox kick.
   kickEmailOutbox();
@@ -469,5 +473,7 @@ export async function unsuspendUser(input: { moderatorId: string; userId: string
       tx
     );
   });
+  await invalidateNearbyCache();
+  await invalidateUserSessionsCache(user.id);
   return { id: user.id };
 }

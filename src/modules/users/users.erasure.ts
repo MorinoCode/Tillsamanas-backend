@@ -8,6 +8,9 @@ import { accountDeletedEmail } from '../../services/emailTemplates';
 import { isLanguage } from '../../services/lang';
 import { cancelUpcomingEventsForHost } from '../../services/accountDeletion';
 import { invalidatePublicCache } from '../../middlewares/publicCache';
+import { invalidateNearbyCache } from '../../services/nearbyCache';
+import { invalidateUserSessionsCache } from '../../services/sessionCache';
+import { deleteLocalUploadByUrl } from '../../services/imageUpload';
 import { clearRefreshCookie } from '../../services/refreshCookie';
 import { disconnectSessionSockets, getSocketIO } from '../chat/chat.gateway';
 import { getAllowedGoogleClientIds, verifyGoogleIdToken } from '../auth/auth.google';
@@ -42,7 +45,15 @@ export async function deleteMe(req: AuthenticatedRequest, res: Response, next: N
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, password: true, googleId: true, appleId: true, email: true, deletedAt: true },
+      select: {
+        id: true,
+        password: true,
+        googleId: true,
+        appleId: true,
+        email: true,
+        avatarUrl: true,
+        deletedAt: true,
+      },
     });
     if (!user || user.deletedAt) {
       return res.status(404).json({ success: false, message: 'User not found' });
@@ -357,6 +368,9 @@ export async function deleteMe(req: AuthenticatedRequest, res: Response, next: N
     // A raced cancellation in the transaction must also evict any feed entry
     // cached between event creation and the tombstone commit.
     await invalidatePublicCache();
+    await invalidateNearbyCache();
+    await invalidateUserSessionsCache(userId);
+    await deleteLocalUploadByUrl(user.avatarUrl);
 
     // Erasure deleted every session row; close already-open sockets at once
     // so the erased account cannot keep receiving room events until the

@@ -4,6 +4,10 @@ import { prisma } from '../db/prisma';
 import { recordAuthUnauthorized } from '../services/authMetrics';
 import { config } from '../config';
 import { isProfileComplete } from '../services/profileCompleteness';
+import {
+  getCachedSessionSnapshot,
+  invalidateSessionCache,
+} from '../services/sessionCache';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Do not write on every request: one update per five active minutes keeps the
@@ -33,28 +37,31 @@ export async function sessionState(decoded: {
   sid?: string;
 }): Promise<SessionState> {
   if (!decoded.sid) return 'invalid';
-  const session = await prisma.session.findUnique({
-    where: { id: decoded.sid },
-    select: {
-      userId: true,
-      revokedAt: true,
-      lastUsedAt: true,
-      idleExpiresAt: true,
-      absoluteExpiresAt: true,
-      expiresAt: true,
-      user: {
-        select: {
-          deletedAt: true,
-          suspendedAt: true,
-          suspendedUntil: true,
-          name: true,
-          age: true,
-          city: true,
-          interests: true,
-        }
-      }
-    }
-  });
+  const sid = decoded.sid;
+  const session = await getCachedSessionSnapshot(sid, decoded.userId, () =>
+    prisma.session.findUnique({
+      where: { id: sid },
+      select: {
+        userId: true,
+        revokedAt: true,
+        lastUsedAt: true,
+        idleExpiresAt: true,
+        absoluteExpiresAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            deletedAt: true,
+            suspendedAt: true,
+            suspendedUntil: true,
+            name: true,
+            age: true,
+            city: true,
+            interests: true,
+          },
+        },
+      },
+    })
+  );
   if (!session || session.userId !== decoded.userId) return 'invalid';
   if (session.user.deletedAt) return 'invalid';
   // Suspension is checked before revocation: suspending a member revokes their
@@ -83,7 +90,7 @@ export async function sessionState(decoded: {
     );
     await prisma.session.updateMany({
       where: {
-        id: decoded.sid,
+        id: sid,
         revokedAt: null,
         lastUsedAt: { lt: new Date(touchAfter) },
         idleExpiresAt: { gt: now },
@@ -91,8 +98,58 @@ export async function sessionState(decoded: {
       },
       data: { lastUsedAt: now, idleExpiresAt },
     });
+    await invalidateSessionCache(sid);
   }
   return isProfileComplete(session.user) ? 'active' : 'onboarding';
+}
+
+/**
+ * Validates many live socket sessions in ONE batched Postgres query instead of
+ * N serial `sessionState()` lookups during periodic socket sweeps.
+ */
+export async function batchCheckActiveSessions(
+  sessions: Array<{ userId: string; sid: string }>
+): Promise<Set<string>> {
+  const uniqueSids = [...new Set(sessions.map((s) => s.sid).filter(Boolean))];
+  if (uniqueSids.length === 0) return new Set();
+
+  const rows = await prisma.session.findMany({
+    where: { id: { in: uniqueSids } },
+    select: {
+      id: true,
+      userId: true,
+      revokedAt: true,
+      idleExpiresAt: true,
+      absoluteExpiresAt: true,
+      expiresAt: true,
+      user: {
+        select: {
+          deletedAt: true,
+          suspendedAt: true,
+          suspendedUntil: true,
+        },
+      },
+    },
+  });
+
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const nowMs = Date.now();
+  const active = new Set<string>();
+
+  for (const { userId, sid } of sessions) {
+    const row = byId.get(sid);
+    if (!row || row.userId !== userId) continue;
+    if (row.user.deletedAt || isSuspended(row.user) || row.revokedAt) continue;
+    if (
+      row.expiresAt.getTime() <= nowMs ||
+      row.idleExpiresAt.getTime() <= nowMs ||
+      row.absoluteExpiresAt.getTime() <= nowMs
+    ) {
+      continue;
+    }
+    active.add(sid);
+  }
+  return active;
 }
 
 /** The session itself is live; a member who is still onboarding has one too. */

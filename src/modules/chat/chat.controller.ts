@@ -53,7 +53,17 @@ function toMessagePayload(conversationId: string, message: MessageRow, currentUs
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
+const DEFAULT_CONVERSATION_LIMIT = 30;
 const MAX_CONVERSATIONS = 100;
+
+function parseConversationCursor(
+  raw: unknown
+): { updatedAt: Date; id: string } | null | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const [instant, id] = raw.split('|');
+  const updatedAt = new Date(instant);
+  return id && !Number.isNaN(updatedAt.getTime()) ? { updatedAt, id } : null;
+}
 
 const PARTICIPANT_SELECT = {
   id: true,
@@ -70,14 +80,35 @@ export const ChatController = {
   async listConversations(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const currentUserId = req.user!.id;
+      const parsedLimit = parseInt(req.query.limit as string, 10);
+      const limit = Number.isFinite(parsedLimit)
+        ? Math.min(MAX_CONVERSATIONS, Math.max(1, parsedLimit))
+        : DEFAULT_CONVERSATION_LIMIT;
+      const cursor = parseConversationCursor(req.query.cursor);
+      if (cursor === null) {
+        return res.status(400).json({ success: false, message: 'Invalid cursor' });
+      }
 
-      const conversations = await prisma.chatConversation.findMany({
+      const rawConversations = await prisma.chatConversation.findMany({
         where: {
-          OR: [{ user1Id: currentUserId }, { user2Id: currentUserId }]
+          AND: [
+            { OR: [{ user1Id: currentUserId }, { user2Id: currentUserId }] },
+            ...(cursor
+              ? [
+                  {
+                    OR: [
+                      { updatedAt: { lt: cursor.updatedAt } },
+                      { updatedAt: cursor.updatedAt, id: { lt: cursor.id } },
+                    ],
+                  },
+                ]
+              : []),
+          ],
         },
         select: {
           id: true,
           user1Id: true,
+          updatedAt: true,
           contextType: true,
           contextTitle: true,
           // A thread opened from a seeded sample event has to stay labelled.
@@ -91,9 +122,13 @@ export const ChatController = {
             select: { text: true, createdAt: true }
           }
         },
-        orderBy: { updatedAt: 'desc' },
-        take: MAX_CONVERSATIONS
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1
       });
+
+      const hasMore = rawConversations.length > limit;
+      const conversations = hasMore ? rawConversations.slice(0, limit) : rawConversations;
+      const lastConv = conversations[conversations.length - 1];
 
       const conversationIds = conversations.map((conv) => conv.id);
       const [unreadRows, blocks] = conversationIds.length
@@ -158,6 +193,14 @@ export const ChatController = {
       return res.status(200).json({
         success: true,
         count: formatted.length,
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor:
+            hasMore && lastConv?.updatedAt
+              ? `${lastConv.updatedAt.toISOString()}|${lastConv.id}`
+              : null,
+        },
         data: formatted
       });
     } catch (err) {
@@ -227,15 +270,19 @@ export const ChatController = {
           take: limit + 1,
           select: MESSAGE_SELECT
         }),
-        prisma.message.updateMany({
-          where: {
-            conversationId: id,
-            senderId: { not: currentUserId },
-            hiddenAt: null,
-            isRead: false
-          },
-          data: { isRead: true }
-        }),
+        // Scrolling back into older history (`?before=...`) is strictly
+        // read-only; only opening the latest page marks incoming rows read.
+        before
+          ? Promise.resolve(null)
+          : prisma.message.updateMany({
+              where: {
+                conversationId: id,
+                senderId: { not: currentUserId },
+                hiddenAt: null,
+                isRead: false
+              },
+              data: { isRead: true }
+            }),
         prisma.block.findMany({
           where: {
             OR: [

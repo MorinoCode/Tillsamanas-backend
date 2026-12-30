@@ -88,17 +88,9 @@ describe('events branch behaviour', () => {
         privateVenue: null,
         joinPolicy: 'OPEN',
         _count: { attendees: 1 },
-        attendees: [
-          {
-            userId: 'u1',
-            status: 'APPROVED',
-            decidedAt: NOW,
-            decisionReason: null,
-            user: user({ id: 'u1' }),
-          },
-        ],
       })
     );
+    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'APPROVED' });
 
     const detail = await request(app)
       .get('/api/v1/events/e1')
@@ -110,8 +102,9 @@ describe('events branch behaviour', () => {
       rsvpStatus: 'APPROVED',
     });
     expect(detail.body.data.attendees).toBeUndefined();
+    // Non-host viewers must never trigger a full attendee-list query.
+    expect(prismaMock.eventAttendee.findMany).not.toHaveBeenCalled();
 
-    prismaMock.eventAttendee.findUnique.mockResolvedValue({ status: 'APPROVED' });
     const ics = await request(app)
       .get('/api/v1/events/e1/calendar.ics')
       .set(authHeader(token));
@@ -289,50 +282,53 @@ describe('events branch behaviour', () => {
       event({
         hostId: 'u1',
         _count: { attendees: 3 },
-        attendees: [
-          { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, user: user() },
-          {
-            userId: 'u2',
-            status: 'PENDING',
-            decidedAt: null,
-            decisionReason: null,
-            user: pendingUser,
-          },
-          {
-            userId: 'u3',
-            status: 'PENDING',
-            decidedAt: null,
-            decisionReason: null,
-            user: user({ id: 'u3' }),
-          },
-        ],
       })
     );
     prismaMock.block.count.mockResolvedValue(0);
     prismaMock.event.groupBy.mockResolvedValue([{ hostId: 'u2', _count: { _all: 0 } }]);
-    prismaMock.eventAttendee.findMany.mockResolvedValue([
-      { userId: 'u2', event: null },
-      {
-        userId: 'u2',
-        event: {
-          id: 'e2',
-          title: 'Not mutual',
-          startsAt: future(60),
-          hostId: 'u3',
-          attendees: [],
+    prismaMock.eventAttendee.findMany
+      .mockResolvedValueOnce([
+        { userId: 'u1', status: 'APPROVED', decidedAt: null, decisionReason: null, checkedInAt: null, user: user() },
+        {
+          userId: 'u2',
+          status: 'PENDING',
+          decidedAt: null,
+          decisionReason: null,
+          checkedInAt: null,
+          user: pendingUser,
         },
-      },
-      {
-        userId: 'u3',
-        event: {
-          id: 'e3',
-          title: 'Mutual',
-          startsAt: future(120),
-          hostId: 'u3',
-          attendees: [{ id: 'a1' }],
+        {
+          userId: 'u3',
+          status: 'PENDING',
+          decidedAt: null,
+          decisionReason: null,
+          checkedInAt: null,
+          user: user({ id: 'u3' }),
         },
-      },
-    ]);
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'u2', event: null },
+        {
+          userId: 'u2',
+          event: {
+            id: 'e2',
+            title: 'Not mutual',
+            startsAt: future(60),
+            hostId: 'u3',
+            attendees: [],
+          },
+        },
+        {
+          userId: 'u3',
+          event: {
+            id: 'e3',
+            title: 'Mutual',
+            startsAt: future(120),
+            hostId: 'u3',
+            attendees: [{ id: 'a1' }],
+          },
+        },
+      ]);
 
     const res = await request(app)
       .get('/api/v1/events/e1')
@@ -353,6 +349,51 @@ describe('events branch behaviour', () => {
       approvedRsvpCount: 0,
       sharedEventCount: 1,
       sharedEvents: [{ id: 'e3', title: 'Mutual' }],
+    });
+  });
+
+  it('filters blocked hosts out of the feed and handles non-host null RSVP and host without self-attendee row', async () => {
+    const token = loginAs('u1');
+    prismaMock.block.findMany.mockResolvedValueOnce([
+      { blockerId: 'u1', blockedId: 'host-blocked' },
+    ]);
+    prismaMock.event.findMany.mockResolvedValueOnce([
+      event({ id: 'e-blocked', hostId: 'host-blocked', _count: { attendees: 0 } }),
+      event({ id: 'e-ok', hostId: 'u2', _count: { attendees: 1 } }),
+    ]);
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([]);
+    const list = await request(app)
+      .get('/api/v1/events?limit=2')
+      .set(authHeader(token));
+    expect(list.status).toBe(200);
+    expect(list.body.data.map((row: { id: string }) => row.id)).toEqual(['e-ok']);
+
+    // Non-host member with no RSVP row gets null rsvpStatus without attendee-list scan.
+    prismaMock.event.findUnique.mockResolvedValueOnce(
+      event({ id: 'e-ok', hostId: 'u2', _count: { attendees: 1 } })
+    );
+    prismaMock.block.count.mockResolvedValueOnce(0);
+    prismaMock.eventAttendee.findUnique.mockResolvedValueOnce(null);
+    const nonHost = await request(app)
+      .get('/api/v1/events/e-ok')
+      .set(authHeader(token));
+    expect(nonHost.status).toBe(200);
+    expect(nonHost.body.data).toMatchObject({ isHost: false, isGoing: false, rsvpStatus: null });
+
+    // Host whose own row is absent from attendees still gets host view with null rsvpStatus.
+    prismaMock.event.findUnique.mockResolvedValueOnce(
+      event({ id: 'e-host', hostId: 'u1', _count: { attendees: 0 } })
+    );
+    prismaMock.eventAttendee.findMany.mockResolvedValueOnce([]);
+    const hostRes = await request(app)
+      .get('/api/v1/events/e-host')
+      .set(authHeader(token));
+    expect(hostRes.status).toBe(200);
+    expect(hostRes.body.data).toMatchObject({
+      isHost: true,
+      isGoing: false,
+      rsvpStatus: null,
+      attendees: [],
     });
   });
 
